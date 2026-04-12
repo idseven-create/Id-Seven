@@ -1,0 +1,248 @@
+{
+  "entities": {
+    "Specialty": {
+      "title": "Specialty",
+      "description": "Medical specialty category.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Name of the specialty." },
+        "icon": { "type": "string", "description": "Lucide icon name." },
+        "description": { "type": "string", "description": "Brief description of the specialty." }
+      },
+      "required": ["name", "icon"]
+    },
+    "Doctor": {
+      "title": "Doctor",
+      "description": "Healthcare professional profile.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Full name of the doctor." },
+        "specialtyId": { "type": "string", "description": "Reference to the specialty ID." },
+        "specialtyName": { "type": "string", "description": "Denormalized specialty name." },
+        "clinicIds": { "type": "array", "items": { "type": "string" }, "description": "IDs of clinics where the doctor works." },
+        "clinicNames": { "type": "array", "items": { "type": "string" }, "description": "Names of clinics where the doctor works." },
+        "location": { "type": "string", "description": "City and state." },
+        "coordinates": { "type": "object", "properties": { "lat": { "type": "number" }, "lng": { "type": "number" } } },
+        "rating": { "type": "number", "description": "Average rating." },
+        "reviewCount": { "type": "integer", "description": "Total number of reviews." },
+        "price": { "type": "number", "description": "Consultation price." },
+        "imageUrl": { "type": "string", "description": "Profile image URL." },
+        "bio": { "type": "string", "description": "Professional biography." },
+        "education": { "type": "array", "items": { "type": "string" }, "description": "Educational background." },
+        "experience": { "type": "array", "items": { "type": "string" }, "description": "Professional experience." },
+        "languages": { "type": "array", "items": { "type": "string" }, "description": "Languages spoken." },
+        "services": { "type": "array", "items": { "type": "string" }, "description": "List of services provided." },
+        "availability": { "type": "array", "items": { "type": "string" }, "description": "Available time slots." }
+      },
+      "required": ["name", "specialtyId", "specialtyName", "location", "price"]
+    },
+    "Clinic": {
+      "title": "Clinic",
+      "description": "Medical clinic or hospital unit.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "address": { "type": "string" },
+        "city": { "type": "string" },
+        "state": { "type": "string" },
+        "coordinates": { "type": "object", "properties": { "lat": { "type": "number" }, "lng": { "type": "number" } } },
+        "phone": { "type": "string" },
+        "imageUrl": { "type": "string" }
+      },
+      "required": ["name", "address", "city", "state"]
+    },
+    "Appointment": {
+      "title": "Appointment",
+      "description": "Scheduled medical consultation.",
+      "type": "object",
+      "properties": {
+        "doctorId": { "type": "string", "description": "ID of the doctor." },
+        "doctorName": { "type": "string", "description": "Name of the doctor." },
+        "clinicId": { "type": "string", "description": "ID of the clinic unit." },
+        "clinicName": { "type": "string", "description": "Name of the clinic unit." },
+        "date": { "type": "string", "description": "Date of the appointment." },
+        "time": { "type": "string", "description": "Time of the appointment." },
+        "patientName": { "type": "string", "description": "Name of the patient." },
+        "patientEmail": { "type": "string", "description": "Email of the patient." },
+        "patientUid": { "type": "string", "description": "Firebase Auth UID of the patient." },
+        "status": { "type": "string", "enum": ["pending", "confirmed", "arrived", "completed", "cancelled"] },
+        "paymentStatus": { "type": "string", "enum": ["paid", "unpaid"] },
+        "price": { "type": "number" },
+        "teleconsultationLink": { "type": "string" },
+        "medicalNotes": { "type": "string" },
+        "prescriptions": { "type": "array", "items": { "type": "string" } },
+        "medicationSchedules": { "type": "array", "items": { "type": "string" }, "description": "IDs of medication schedules linked to this appointment." },
+        "digitalSignature": {
+          "type": "object",
+          "properties": {
+            "signedAt": { "type": "string", "format": "date-time" },
+            "hash": { "type": "string" },
+            "doctorName": { "type": "string" }
+          }
+        },
+        "createdAt": { "type": "string", "format": "date-time", "description": "When the appointment was created." }
+      },
+      "required": ["doctorId", "doctorName", "date", "time", "patientName", "patientEmail", "patientUid", "paymentStatus", "price"]
+    },
+    "User": {
+      "title": "User",
+      "description": "User profile and role.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "User's display name." },
+        "email": { "type": "string", "format": "email", "description": "User's email address." },
+        "role": { "type": "string", "enum": ["patient", "admin", "doctor", "staff"], "description": "User's role." },
+        "clinicId": { "type": "string", "description": "Optional clinic ID for staff/doctors." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "When the user account was created." },
+        "bloodType": { "type": "string" },
+        "allergies": { "type": "array", "items": { "type": "string" } },
+        "medications": { "type": "array", "items": { "type": "string" } },
+        "height": { "type": "number" },
+        "weight": { "type": "number" },
+        "birthDate": { "type": "string" }
+      },
+      "required": ["name", "email", "role"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "User notification.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "type": { "type": "string", "enum": ["info", "success", "warning"] },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "message", "read"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Chat message.",
+      "type": "object",
+      "properties": {
+        "appointmentId": { "type": "string" },
+        "senderId": { "type": "string" },
+        "senderName": { "type": "string" },
+        "text": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["appointmentId", "senderId", "text"]
+    },
+    "Lab": {
+      "title": "Lab",
+      "description": "Diagnostic laboratory.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "location": { "type": "string" },
+        "coordinates": { "type": "object", "properties": { "lat": { "type": "number" }, "lng": { "type": "number" } } },
+        "rating": { "type": "number" },
+        "imageUrl": { "type": "string" }
+      },
+      "required": ["name", "location"]
+    },
+    "ExamBooking": {
+      "title": "ExamBooking",
+      "description": "Scheduled diagnostic exam.",
+      "type": "object",
+      "properties": {
+        "labId": { "type": "string" },
+        "labName": { "type": "string" },
+        "examType": { "type": "string" },
+        "date": { "type": "string" },
+        "time": { "type": "string" },
+        "patientName": { "type": "string" },
+        "patientUid": { "type": "string" },
+        "patientWhatsapp": { "type": "string" },
+        "status": { "type": "string", "enum": ["scheduled", "preparing", "arrived", "in_progress", "completed", "results_ready"] },
+        "paymentStatus": { "type": "string", "enum": ["paid", "unpaid"] },
+        "price": { "type": "number" },
+        "resultUrl": { "type": "string" },
+        "resultDate": { "type": "string", "format": "date-time" },
+        "trackingHistory": { 
+          "type": "array", 
+          "items": { 
+            "type": "object", 
+            "properties": { 
+              "status": { "type": "string" }, 
+              "timestamp": { "type": "string", "format": "date-time" },
+              "message": { "type": "string" }
+            } 
+          } 
+        },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["labId", "examType", "date", "time", "patientUid", "patientWhatsapp", "paymentStatus", "price"]
+    },
+    "Template": {
+      "title": "Template",
+      "description": "Medical templates for prescriptions, certificates, etc.",
+      "type": "object",
+      "properties": {
+        "doctorId": { "type": "string" },
+        "title": { "type": "string" },
+        "content": { "type": "string" },
+        "type": { "type": "string", "enum": ["prescription", "certificate", "exam_request"] }
+      },
+      "required": ["doctorId", "title", "content", "type"]
+    },
+    "MedicationSchedule": {
+      "title": "MedicationSchedule",
+      "description": "Interactive medication tracking for patients.",
+      "type": "object",
+      "properties": {
+        "appointmentId": { "type": "string" },
+        "patientUid": { "type": "string" },
+        "doctorName": { "type": "string" },
+        "medicationName": { "type": "string" },
+        "dosage": { "type": "string" },
+        "frequency": { "type": "string" },
+        "durationDays": { "type": "number" },
+        "startDate": { "type": "string", "format": "date" },
+        "logs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "time": { "type": "string" },
+              "taken": { "type": "boolean" },
+              "takenAt": { "type": "string", "format": "date-time" }
+            }
+          }
+        },
+        "active": { "type": "boolean" }
+      },
+      "required": ["appointmentId", "patientUid", "medicationName", "active"]
+    },
+    "ClinicConfig": {
+      "title": "ClinicConfig",
+      "description": "White label configuration for a specific clinic.",
+      "type": "object",
+      "properties": {
+        "clinicId": { "type": "string" },
+        "name": { "type": "string", "description": "Custom name for the platform." },
+        "logoUrl": { "type": "string" },
+        "primaryColor": { "type": "string", "description": "Hex color code." },
+        "secondaryColor": { "type": "string", "description": "Hex color code." },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["clinicId", "name"]
+    }
+  },
+  "firestore": {
+    "/specialties/{specialtyId}": { "schema": "Specialty", "description": "Collection of medical specialties." },
+    "/doctors/{doctorId}": { "schema": "Doctor", "description": "Collection of doctor profiles." },
+    "/appointments/{appointmentId}": { "schema": "Appointment", "description": "Collection of booked appointments." },
+    "/users/{userId}": { "schema": "User", "description": "Collection of user profiles." },
+    "/notifications/{notificationId}": { "schema": "Notification", "description": "Collection of user notifications." },
+    "/messages/{messageId}": { "schema": "Message", "description": "Collection of chat messages." },
+    "/labs/{labId}": { "schema": "Lab", "description": "Collection of laboratories." },
+    "/exam_bookings/{bookingId}": { "schema": "ExamBooking", "description": "Collection of exam bookings." },
+    "/clinics/{clinicId}": { "schema": "Clinic", "description": "Collection of medical clinics." },
+    "/templates/{templateId}": { "schema": "Template", "description": "Collection of medical templates." },
+    "/medication_schedules/{scheduleId}": { "schema": "MedicationSchedule", "description": "Collection of medication schedules." },
+    "/clinic_configs/{clinicId}": { "schema": "ClinicConfig", "description": "White label settings per clinic." }
+  }
+}

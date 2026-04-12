@@ -1,0 +1,7 @@
+{
+  "name": "IDMedic 2026",
+  "description": "Plataforma completa de saúde e telemedicina para pacientes e médicos.",
+  "requestFramePermissions": [
+    "geolocation"
+  ]
+}

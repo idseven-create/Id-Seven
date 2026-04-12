@@ -1,0 +1,249 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && (
+        (request.auth.token.email == "idseven@idseven.com.br" && request.auth.token.email_verified == true) ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin')
+      );
+    }
+
+    function isStaff() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'staff';
+    }
+
+    function isDoctor() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'doctor';
+    }
+
+    function isStaffOfClinic(clinicId) {
+      return isStaff() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.clinicId == clinicId;
+    }
+
+    function isSameTenant(data) {
+      return isAuthenticated() && 
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        data.tenantId == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.tenantId;
+    }
+
+    function isRecent(timestamp) {
+      return timestamp > request.time - duration.value(5, 'm') &&
+             timestamp < request.time + duration.value(5, 'm');
+    }
+
+    function hasOnlyAllowedFields(allowedFields) {
+      return request.resource.data.keys().hasOnly(allowedFields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidMedicalRecord(data) {
+      return data.tenantId is string && data.tenantId.size() < 100 &&
+             data.patientUid is string && data.patientUid.size() < 100 &&
+             data.doctorId is string && data.doctorId.size() < 100 &&
+             data.doctorName is string && data.doctorName.size() < 100 &&
+             data.appointmentId is string && data.appointmentId.size() < 100 &&
+             data.date is string && data.date.size() < 20 &&
+             data.anamnesis is string && data.anamnesis.size() < 10000 &&
+             data.physicalExam is string && data.physicalExam.size() < 10000 &&
+             data.diagnosis is string && data.diagnosis.size() < 1000 &&
+             data.conduct is string && data.conduct.size() < 10000 &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidPrescription(data) {
+      return data.tenantId is string && data.tenantId.size() < 100 &&
+             data.patientUid is string && data.patientUid.size() < 100 &&
+             data.doctorId is string && data.doctorId.size() < 100 &&
+             data.doctorName is string && data.doctorName.size() < 100 &&
+             data.appointmentId is string && data.appointmentId.size() < 100 &&
+             data.date is string && data.date.size() < 20 &&
+             data.medications is list && data.medications.size() < 50 &&
+             data.createdAt is timestamp;
+    }
+
+    match /specialties/{specialtyId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /doctors/{doctorId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /appointments/{appointmentId} {
+      allow read: if isAuthenticated() && isSameTenant(resource.data) && (
+        resource.data.patientUid == request.auth.uid || 
+        resource.data.doctorId == request.auth.uid ||
+        isAdmin() ||
+        isStaffOfClinic(resource.data.clinicId)
+      );
+      
+      allow create: if isAuthenticated() && isSameTenant(request.resource.data) && (
+        request.resource.data.patientUid == request.auth.uid ||
+        isStaffOfClinic(request.resource.data.clinicId) ||
+        isAdmin()
+      ) &&
+      request.resource.data.createdAt is timestamp &&
+      isRecent(request.resource.data.createdAt);
+      
+      allow update: if isAuthenticated() && isSameTenant(resource.data) && (
+        // Patient can update their own appointment (cancel or pay)
+        (resource.data.patientUid == request.auth.uid && 
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'paymentStatus'])) ||
+        
+        // Doctor can update the appointment they are assigned to
+        (resource.data.doctorId == request.auth.uid && 
+         request.resource.data.patientUid == resource.data.patientUid &&
+         request.resource.data.doctorId == resource.data.doctorId &&
+         areImmutableFieldsUnchanged(['patientUid', 'doctorId', 'createdAt'])) ||
+        
+        isStaffOfClinic(resource.data.clinicId) ||
+        isAdmin()
+      );
+      
+      allow delete: if isAdmin();
+    }
+
+    match /users/{userId} {
+      allow read: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
+      
+      allow create: if isAuthenticated() && request.auth.uid == userId &&
+                    (request.resource.data.role == 'patient' || 
+                     (request.resource.data.role == 'admin' && request.auth.token.email == "idseven@idseven.com.br")) &&
+                    request.resource.data.tenantId is string &&
+                    request.resource.data.tenantId.size() < 100;
+      
+      allow update: if isAuthenticated() && (request.auth.uid == userId || isAdmin()) && 
+                    (request.resource.data.role == resource.data.role || isAdmin()) &&
+                    (request.resource.data.tenantId == resource.data.tenantId || isAdmin()) &&
+                    areImmutableFieldsUnchanged(['createdAt']);
+      
+      allow delete: if isAdmin();
+    }
+
+    match /labs/{labId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /exam_bookings/{bookingId} {
+      allow read: if isAuthenticated() && isSameTenant(resource.data) && (resource.data.patientUid == request.auth.uid || isAdmin() || isStaffOfClinic(resource.data.clinicId));
+      
+      allow create: if isAuthenticated() && isSameTenant(request.resource.data) && (request.resource.data.patientUid == request.auth.uid || isStaffOfClinic(request.resource.data.clinicId) || isAdmin());
+      
+      allow update: if isAuthenticated() && isSameTenant(resource.data) && (
+        (resource.data.patientUid == request.auth.uid && 
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'paymentStatus'])) ||
+        isStaffOfClinic(resource.data.clinicId) ||
+        isAdmin()
+      );
+      
+      allow delete: if isAdmin();
+    }
+
+    match /clinics/{clinicId} {
+      allow read: if true;
+      allow write: if isAdmin() || isStaffOfClinic(clinicId);
+    }
+
+    match /templates/{templateId} {
+      allow read: if isAuthenticated() && (resource.data.doctorId == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated() && (request.resource.data.doctorId == request.auth.uid || isAdmin());
+      allow update: if isAuthenticated() && (resource.data.doctorId == request.auth.uid || isAdmin());
+      allow delete: if isAuthenticated() && (resource.data.doctorId == request.auth.uid || isAdmin());
+    }
+
+    match /medication_schedules/{scheduleId} {
+      allow read: if isAuthenticated() && (resource.data.patientUid == request.auth.uid || isAdmin() || isStaff());
+      allow create: if isAuthenticated() && (isAdmin() || isStaff() || isDoctor());
+      allow update: if isAuthenticated() && (resource.data.patientUid == request.auth.uid || isAdmin() || isStaff());
+      allow delete: if isAdmin();
+    }
+
+    match /notifications/{notificationId} {
+      allow read: if isAuthenticated() && resource.data.userId == request.auth.uid;
+      allow create: if isAuthenticated() && (request.resource.data.userId == request.auth.uid || isAdmin());
+      allow update: if isAuthenticated() && 
+                    resource.data.userId == request.auth.uid && 
+                    request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
+      allow delete: if isAuthenticated() && resource.data.userId == request.auth.uid;
+    }
+
+    match /messages/{messageId} {
+      allow read: if isAuthenticated() && (
+        get(/databases/$(database)/documents/appointments/$(resource.data.appointmentId)).data.patientUid == request.auth.uid ||
+        get(/databases/$(database)/documents/appointments/$(resource.data.appointmentId)).data.doctorId == request.auth.uid ||
+        isAdmin()
+      );
+      
+      allow create: if isAuthenticated() && (
+        get(/databases/$(database)/documents/appointments/$(request.resource.data.appointmentId)).data.patientUid == request.auth.uid ||
+        get(/databases/$(database)/documents/appointments/$(request.resource.data.appointmentId)).data.doctorId == request.auth.uid ||
+        isAdmin()
+      );
+    }
+
+    match /clinic_configs/{clinicId} {
+      allow read: if true;
+      allow write: if isAdmin() || isStaffOfClinic(clinicId);
+    }
+
+    match /medical_records/{recordId} {
+      allow read: if isAuthenticated() && isSameTenant(resource.data) && (
+        resource.data.patientUid == request.auth.uid || 
+        resource.data.doctorId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isAuthenticated() && isSameTenant(request.resource.data) && (isDoctor() || isAdmin()) &&
+                    isValidMedicalRecord(request.resource.data);
+      allow update: if isAuthenticated() && isSameTenant(resource.data) && (
+        resource.data.doctorId == request.auth.uid ||
+        isAdmin()
+      ) && isValidMedicalRecord(request.resource.data) &&
+      areImmutableFieldsUnchanged(['patientUid', 'doctorId', 'appointmentId', 'createdAt']);
+    }
+
+    match /prescriptions/{prescriptionId} {
+      allow read: if isAuthenticated() && isSameTenant(resource.data) && (
+        resource.data.patientUid == request.auth.uid || 
+        resource.data.doctorId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isAuthenticated() && isSameTenant(request.resource.data) && (isDoctor() || isAdmin()) &&
+                    isValidPrescription(request.resource.data);
+    }
+
+    match /audit_logs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isAuthenticated(); // Allow any authenticated user to log their actions
+      allow update, delete: if false; // Audit logs must be immutable
+    }
+
+    match /{path=**} {
+      allow read, write: if false;
+    }
+  }
+}
