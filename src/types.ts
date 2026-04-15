@@ -3,6 +3,8 @@ export interface Specialty {
   name: string;
   icon: string;
   description: string;
+  category?: string;
+  avgPrice?: number;
 }
 
 export interface Review {
@@ -11,6 +13,9 @@ export interface Review {
   rating: number;
   comment: string;
   date: string;
+  isVerified?: boolean;
+  response?: string;
+  responseDate?: string;
 }
 
 export interface Doctor {
@@ -28,13 +33,23 @@ export interface Doctor {
   rating: number;
   reviewCount: number;
   price: number;
+  teleconsultationPrice?: number;
   imageUrl: string;
+  coverUrl?: string;
   bio: string;
+  crm?: string;
+  crmState?: string;
   education?: string[];
   experience?: string[];
   languages?: string[];
   services: string[];
   availability: string[];
+  acceptsInsurance?: boolean;
+  insurancePlans?: string[];
+  isVerified?: boolean;
+  gender?: string;
+  subSpecialties?: string[];
+  appointmentDuration?: number;
 }
 
 export interface Clinic {
@@ -46,6 +61,10 @@ export interface Clinic {
   coordinates: { lat: number; lng: number };
   phone: string;
   imageUrl: string;
+  description?: string;
+  openingHours?: Record<string, string>;
+  email?: string;
+  website?: string;
 }
 
 export interface Appointment {
@@ -53,6 +72,7 @@ export interface Appointment {
   tenantId: string;
   doctorId: string;
   doctorName: string;
+  doctorUid?: string;
   clinicId?: string;
   clinicName?: string;
   date: string;
@@ -60,10 +80,12 @@ export interface Appointment {
   patientName: string;
   patientEmail: string;
   patientUid: string;
-  status: 'pending' | 'confirmed' | 'arrived' | 'in_progress' | 'completed' | 'cancelled';
+  patientPhone?: string;
+  status: 'pending' | 'confirmed' | 'arrived' | 'in_progress' | 'completed' | 'cancelled' | 'no_show';
   specialtyName?: string;
   reason?: string;
-  paymentStatus: 'paid' | 'unpaid';
+  notes?: string;
+  paymentStatus: 'paid' | 'unpaid' | 'refunded';
   price: number;
   teleconsultationLink?: string;
   reviewId?: string;
@@ -80,7 +102,7 @@ export interface Appointment {
     message: string;
   }[];
   prescriptions?: string[];
-  medicationSchedules?: string[]; // IDs of MedicationSchedule
+  medicationSchedules?: string[];
   digitalSignature?: {
     signedAt: any;
     hash: string;
@@ -114,8 +136,9 @@ export interface UserProfile {
   role: UserRole;
   requestedRole?: 'doctor' | 'staff' | 'clinic' | null;
   status?: 'pending_approval' | 'approved' | 'rejected';
-  clinicId?: string; // For staff/doctors linked to a specific unit
+  clinicId?: string;
   createdAt: any;
+  updatedAt?: any;
   plan?: 'free' | 'pro' | 'premium';
   subscriptionStatus?: 'active' | 'past_due' | 'canceled' | 'incomplete';
   stripeCustomerId?: string;
@@ -125,8 +148,19 @@ export interface UserProfile {
   medications?: string[];
   height?: number;
   weight?: number;
-  weightHistory?: { date: string, value: number }[];
+  weightHistory?: { date: string; value: number }[];
   birthDate?: string;
+  cpf?: string;
+  gender?: string;
+  avatarUrl?: string;
+  address?: {
+    street?: string;
+    number?: string;
+    neighborhood?: string;
+    city?: string;
+    state?: string;
+    zip?: string;
+  };
 }
 
 export interface Template {
@@ -150,7 +184,7 @@ export interface MedicationSchedule {
   doctorName: string;
   medicationName: string;
   dosage: string;
-  frequency: string; // e.g., "8/8h"
+  frequency: string;
   durationDays: number;
   startDate: string;
   logs: MedicationLog[];
@@ -205,7 +239,10 @@ export interface MedicalRecord {
   anamnesis: string;
   physicalExam: string;
   diagnosis: string;
+  icdCode?: string;
   conduct: string;
+  prescriptions?: any[];
+  examRequests?: any[];
   rndsSyncStatus?: {
     status: 'synced' | 'pending' | 'failed';
     syncedAt?: any;
@@ -263,4 +300,28 @@ export interface AuditLog {
   details: string;
   ipAddress?: string;
   createdAt: any;
+}
+
+export interface SaasPlan {
+  id: string;
+  name: string;
+  price: number;
+  yearlyPrice: number;
+  description: string;
+  color: string;
+  badge?: string;
+  features: string[];
+  notIncluded: string[];
+}
+
+export interface SearchFilters {
+  specialty: string;
+  location: string;
+  date?: string;
+  consultationType?: 'presencial' | 'telemedicina' | 'all';
+  insurance?: string;
+  maxPrice?: number;
+  minRating?: number;
+  gender?: string;
+  sortBy?: 'rating' | 'price_asc' | 'price_desc' | 'reviews';
 }

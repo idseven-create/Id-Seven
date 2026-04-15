@@ -1,159 +1,166 @@
-import { useState } from 'react';
-import { Star, MapPin, Calendar, Clock, DollarSign, ChevronRight, User } from 'lucide-react';
 import { motion } from 'motion/react';
-import { Doctor } from '../types';
+import { Star, MapPin, Clock, Video, Calendar, ChevronRight, Shield, Award, Stethoscope, CheckCircle } from 'lucide-react';
+import { Doctor, Specialty } from '../types';
 import { cn } from '../lib/utils';
-
-interface DoctorCardProps {
-  doctor: Doctor;
-  onBook: (doctor: Doctor) => void;
-  onViewProfile?: (doctor: Doctor) => void;
-}
-
-export function DoctorCard({ doctor, onBook, onViewProfile }: DoctorCardProps) {
-  return (
-    <motion.div 
-      initial={{ opacity: 0, y: 20 }}
-      whileInView={{ opacity: 1, y: 0 }}
-      viewport={{ once: true }}
-      className="bg-white p-6 rounded-2xl border border-gray-100 hover:border-blue-200 hover:shadow-xl hover:shadow-blue-100/50 transition-all flex flex-col md:flex-row gap-6 group"
-    >
-      <div className="relative shrink-0">
-        <img 
-          src={doctor.imageUrl} 
-          alt={doctor.name}
-          referrerPolicy="no-referrer"
-          className="w-24 h-24 md:w-32 md:h-32 rounded-2xl object-cover shadow-md"
-        />
-        <div className="absolute -bottom-2 -right-2 bg-white px-2 py-1 rounded-lg shadow-sm border border-gray-100 flex items-center gap-1">
-          <Star className="text-yellow-400 fill-yellow-400" size={14} />
-          <span className="text-xs font-bold text-gray-900">{doctor.rating}</span>
-        </div>
-      </div>
-
-      <div className="flex-1 space-y-4">
-        <div>
-          <div className="flex items-start justify-between mb-1">
-            <h3 className="text-xl font-bold text-gray-900 group-hover:text-blue-600 transition-colors">{doctor.name}</h3>
-            <span className="text-sm font-semibold text-blue-600 bg-blue-50 px-3 py-1 rounded-full">{doctor.specialtyName}</span>
-          </div>
-          <div className="flex items-center gap-2 text-sm text-gray-500">
-            <MapPin size={16} />
-            <span>{doctor.location}</span>
-            <span className="mx-1">•</span>
-            <span>{doctor.reviewCount} opiniões</span>
-          </div>
-          <div className="flex flex-wrap gap-2 mt-2">
-            {doctor.clinicNames.map((clinic, i) => (
-              <span key={i} className="text-[10px] font-bold text-blue-500 bg-blue-50 px-2 py-0.5 rounded-md border border-blue-100 flex items-center gap-1">
-                <MapPin size={10} /> {clinic}
-              </span>
-            ))}
-          </div>
-        </div>
-
-        <p className="text-sm text-gray-600 line-clamp-2 leading-relaxed">
-          {doctor.bio}
-        </p>
-
-        <div className="flex flex-wrap gap-2">
-          {doctor.services.slice(0, 3).map((service, i) => (
-            <span key={i} className="text-xs font-medium text-gray-600 bg-gray-100 px-2 py-1 rounded-md">
-              {service}
-            </span>
-          ))}
-        </div>
-      </div>
-
-      <div className="shrink-0 md:w-64 flex flex-col justify-between border-t md:border-t-0 md:border-l border-gray-100 pt-4 md:pt-0 md:pl-6 gap-4">
-        <div className="space-y-3">
-          <div className="flex items-center justify-between text-sm">
-            <span className="text-gray-500 flex items-center gap-1"><DollarSign size={16} /> Consulta</span>
-            <span className="font-bold text-gray-900">R$ {doctor.price}</span>
-          </div>
-          <div className="space-y-2">
-            <span className="text-xs font-bold text-gray-400 uppercase tracking-wider">Próximos horários</span>
-            <div className="grid grid-cols-2 gap-2">
-              {doctor.availability.slice(0, 2).map((slot, i) => (
-                <div key={i} className="text-[10px] font-medium text-blue-700 bg-blue-50 border border-blue-100 px-2 py-1.5 rounded-lg text-center">
-                  {slot}
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        <div className="flex flex-col gap-3">
-          <button 
-            onClick={() => onBook(doctor)}
-            className="w-full bg-blue-600 text-white py-3 rounded-xl font-bold hover:bg-blue-700 transition-all shadow-lg shadow-blue-100 active:scale-95 flex items-center justify-center gap-2"
-          >
-            <Calendar size={18} />
-            Agendar agora
-          </button>
-          {onViewProfile && (
-            <button 
-              onClick={() => onViewProfile(doctor)}
-              className="w-full bg-white text-gray-600 py-3 rounded-xl font-bold border border-gray-200 hover:bg-gray-50 transition-all flex items-center justify-center gap-2"
-            >
-              <User size={18} />
-              Ver Perfil
-            </button>
-          )}
-        </div>
-      </div>
-    </motion.div>
-  );
-}
 
 interface DoctorListProps {
   doctors: Doctor[];
-  onBook: (doctor: Doctor) => void;
-  onViewProfile?: (doctor: Doctor) => void;
+  specialties: Specialty[];
+  onDoctorSelect: (doctor: Doctor) => void;
+  onBookDoctor: (doctor: Doctor) => void;
+  isLoading: boolean;
+  compact?: boolean;
 }
 
-export function DoctorList({ doctors, onBook, onViewProfile }: DoctorListProps) {
-  const [sortBy, setSortBy] = useState<'relevance' | 'rating' | 'price'>('relevance');
+export function DoctorList({ doctors, specialties, onDoctorSelect, onBookDoctor, isLoading, compact }: DoctorListProps) {
+  if (isLoading) {
+    return (
+      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+        {Array.from({ length: 6 }).map((_, i) => (
+          <div key={i} className="bg-white rounded-2xl p-5 border border-gray-100 animate-pulse">
+            <div className="flex gap-4">
+              <div className="w-20 h-20 bg-gray-200 rounded-xl flex-shrink-0" />
+              <div className="flex-1 space-y-2">
+                <div className="h-4 bg-gray-200 rounded w-3/4" />
+                <div className="h-3 bg-gray-200 rounded w-1/2" />
+                <div className="h-3 bg-gray-200 rounded w-2/3" />
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  }
 
-  const sortedDoctors = [...doctors].sort((a, b) => {
-    if (sortBy === 'rating') return b.rating - a.rating;
-    if (sortBy === 'price') return a.price - b.price;
-    return 0;
-  });
+  if (doctors.length === 0) {
+    return (
+      <div className="text-center py-20">
+        <Stethoscope size={48} className="text-gray-300 mx-auto mb-4" />
+        <h3 className="text-xl font-semibold text-gray-700 mb-2">Nenhum médico encontrado</h3>
+        <p className="text-gray-500">Tente ajustar os filtros de busca</p>
+      </div>
+    );
+  }
 
   return (
-    <section className="py-16">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center justify-between mb-8">
-          <h2 className="text-2xl font-bold text-gray-900 tracking-tight">
-            {doctors.length} especialistas encontrados
-          </h2>
-          <div className="flex items-center gap-2">
-            <span className="text-sm text-gray-500">Ordenar por:</span>
-            <select 
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as any)}
-              className="text-sm font-semibold text-gray-900 bg-transparent border-none focus:ring-0 cursor-pointer"
-            >
-              <option value="relevance">Relevância</option>
-              <option value="rating">Melhor avaliação</option>
-              <option value="price">Menor preço</option>
-            </select>
-          </div>
-        </div>
-
-        <div className="space-y-6">
-          {sortedDoctors.map((doctor) => (
-            <DoctorCard 
-              key={doctor.id} 
-              doctor={doctor} 
-              onBook={onBook} 
-              onViewProfile={onViewProfile} 
-            />
-          ))}
-        </div>
-      </div>
-    </section>
+    <div className={cn('grid gap-4', compact ? 'md:grid-cols-2 lg:grid-cols-3' : 'md:grid-cols-2 lg:grid-cols-3')}>
+      {doctors.map((doctor, idx) => (
+        <motion.div
+          key={doctor.id}
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.3, delay: idx * 0.05 }}
+        >
+          <DoctorCard
+            doctor={doctor}
+            onSelect={() => onDoctorSelect(doctor)}
+            onBook={() => onBookDoctor(doctor)}
+          />
+        </motion.div>
+      ))}
+    </div>
   );
 }
 
+interface DoctorCardProps {
+  doctor: Doctor;
+  onSelect: () => void;
+  onBook: () => void;
+}
+
+function DoctorCard({ doctor, onSelect, onBook }: DoctorCardProps) {
+  return (
+    <div
+      className="bg-white rounded-2xl border border-gray-100 hover:border-[#007e65]/30 hover:shadow-lg transition-all duration-200 overflow-hidden group cursor-pointer"
+      onClick={onSelect}
+    >
+      {/* Card Header */}
+      <div className="p-5">
+        <div className="flex gap-4">
+          {/* Avatar */}
+          <div className="relative flex-shrink-0">
+            <img
+              src={doctor.imageUrl}
+              alt={doctor.name}
+              className="w-20 h-20 rounded-xl object-cover border-2 border-gray-100"
+            />
+            {doctor.isVerified && (
+              <div className="absolute -bottom-1 -right-1 bg-[#007e65] rounded-full p-0.5">
+                <CheckCircle size={14} className="text-white" />
+              </div>
+            )}
+          </div>
+
+          {/* Info */}
+          <div className="flex-1 min-w-0">
+            <h3 className="font-bold text-gray-900 text-base leading-tight mb-1 group-hover:text-[#007e65] transition-colors">
+              {doctor.name}
+            </h3>
+            <p className="text-[#007e65] font-medium text-sm mb-2">{doctor.specialtyName}</p>
+
+            {/* Rating */}
+            <div className="flex items-center gap-1.5 mb-2">
+              <div className="flex items-center gap-1 bg-yellow-50 px-2 py-0.5 rounded-full">
+                <Star size={13} className="text-yellow-400 fill-yellow-400" />
+                <span className="text-yellow-700 font-bold text-xs">{doctor.rating.toFixed(1)}</span>
+              </div>
+              <span className="text-gray-400 text-xs">({doctor.reviewCount} avaliações)</span>
+            </div>
+
+            {/* Location */}
+            {doctor.location && (
+              <div className="flex items-center gap-1 text-gray-500 text-xs">
+                <MapPin size={12} className="flex-shrink-0" />
+                <span className="truncate">{doctor.location}</span>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Tags */}
+        <div className="flex flex-wrap gap-1.5 mt-3">
+          {doctor.teleconsultationPrice !== undefined && (
+            <span className="flex items-center gap-1 px-2 py-1 bg-blue-50 text-blue-700 rounded-full text-xs font-medium">
+              <Video size={11} /> Telemedicina
+            </span>
+          )}
+          {doctor.acceptsInsurance && (
+            <span className="flex items-center gap-1 px-2 py-1 bg-green-50 text-green-700 rounded-full text-xs font-medium">
+              <Shield size={11} /> Aceita convênio
+            </span>
+          )}
+          {doctor.clinicNames?.[0] && (
+            <span className="px-2 py-1 bg-gray-100 text-gray-600 rounded-full text-xs">
+              {doctor.clinicNames[0]}
+            </span>
+          )}
+        </div>
+
+        {/* Next Availability */}
+        {doctor.availability?.[0] && (
+          <div className="flex items-center gap-1.5 mt-3 text-gray-600 text-xs">
+            <Clock size={13} className="text-[#007e65]" />
+            <span>Próximo horário: <strong className="text-gray-900">{doctor.availability[0]}</strong></span>
+          </div>
+        )}
+      </div>
+
+      {/* Card Footer */}
+      <div className="px-5 pb-4 pt-3 border-t border-gray-50 flex items-center justify-between">
+        <div>
+          <span className="text-gray-400 text-xs">Consulta a partir de</span>
+          <div className="text-[#007e65] font-bold text-lg">
+            R$ {doctor.price.toFixed(2).replace('.', ',')}
+          </div>
+        </div>
+        <button
+          onClick={(e) => { e.stopPropagation(); onBook(); }}
+          className="px-5 py-2.5 bg-[#007e65] text-white rounded-xl font-semibold text-sm hover:bg-[#006354] active:scale-95 transition-all flex items-center gap-1.5"
+        >
+          <Calendar size={15} />
+          Agendar
+        </button>
+      </div>
+    </div>
+  );
+}

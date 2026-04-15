@@ -1,130 +1,197 @@
 import { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Star, MessageSquare, Loader2, CheckCircle2 } from 'lucide-react';
-import { db, updateDoc, doc, addDoc, collection, Timestamp, handleFirestoreError, OperationType } from '../firebase';
+import { CheckCircle, Star, X, AlertCircle } from 'lucide-react';
 import { Appointment } from '../types';
+import { db, doc, updateDoc, addDoc, collection, Timestamp, FirebaseUser } from '../firebase';
 
 interface ReviewModalProps {
   appointment: Appointment;
+  user: FirebaseUser;
   onClose: () => void;
 }
 
-export function ReviewModal({ appointment, onClose }: ReviewModalProps) {
+export function ReviewModal({ appointment, user, onClose }: ReviewModalProps) {
   const [rating, setRating] = useState(0);
-  const [hover, setHover] = useState(0);
+  const [hoveredRating, setHoveredRating] = useState(0);
   const [comment, setComment] = useState('');
+  const [isAnonymous, setIsAnonymous] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isSuccess, setIsSuccess] = useState(false);
+  const [isSubmitted, setIsSubmitted] = useState(false);
+  const [error, setError] = useState('');
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (rating === 0) return;
-
+  const handleSubmit = async () => {
+    if (rating === 0) { setError('Por favor, selecione uma avaliação.'); return; }
     setIsSubmitting(true);
+    setError('');
+
     try {
-      const reviewRef = await addDoc(collection(db, 'reviews'), {
+      await addDoc(collection(db, 'reviews'), {
+        tenantId: appointment.tenantId,
+        appointmentId: appointment.id,
+        patientUid: user.uid,
+        patientName: isAnonymous ? 'Paciente Anônimo' : (user.displayName || 'Paciente'),
         doctorId: appointment.doctorId,
-        patientUid: appointment.patientUid,
-        patientName: appointment.patientName,
+        doctorName: appointment.doctorName,
         rating,
         comment,
-        createdAt: Timestamp.now()
+        isAnonymous,
+        isVerified: true,
+        isPublished: true,
+        createdAt: Timestamp.now(),
       });
 
-      await updateDoc(doc(db, 'appointments', appointment.id), {
-        reviewId: reviewRef.id
-      });
+      if (appointment.id) {
+        await updateDoc(doc(db, 'appointments', appointment.id), {
+          reviewId: 'submitted',
+        });
+      }
 
-      setIsSuccess(true);
-      setTimeout(onClose, 2000);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, 'reviews');
-    } finally {
       setIsSubmitting(false);
+      setIsSubmitted(true);
+    } catch (err: any) {
+      setIsSubmitting(false);
+      setError('Erro ao enviar avaliação. Tente novamente.');
     }
+  };
+
+  const ratingLabels: Record<number, string> = {
+    1: 'Péssimo',
+    2: 'Ruim',
+    3: 'Regular',
+    4: 'Bom',
+    5: 'Excelente!',
   };
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-[110] flex items-center justify-center p-4">
+      <motion.div
+        className="fixed inset-0 z-[300] flex items-center justify-center p-4"
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+      >
+        <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
         <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          onClick={onClose}
-          className="absolute inset-0 bg-black/40 backdrop-blur-sm"
-        />
-        
-        <motion.div
-          initial={{ opacity: 0, scale: 0.95, y: 20 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.95, y: 20 }}
-          className="relative bg-white w-full max-w-md rounded-3xl shadow-2xl overflow-hidden"
+          className="relative w-full max-w-md bg-white rounded-2xl shadow-2xl overflow-hidden"
+          initial={{ scale: 0.9, opacity: 0 }}
+          animate={{ scale: 1, opacity: 1 }}
+          exit={{ scale: 0.9, opacity: 0 }}
         >
-          {isSuccess ? (
-            <div className="p-12 text-center space-y-4">
-              <div className="w-16 h-16 bg-green-100 text-green-600 rounded-full flex items-center justify-center mx-auto">
-                <CheckCircle2 size={32} />
-              </div>
-              <h3 className="text-xl font-bold text-gray-900">Obrigado pela avaliação!</h3>
-              <p className="text-sm text-gray-500">Sua opinião ajuda outros pacientes a escolherem melhor.</p>
+          <div className="p-6">
+            <div className="flex items-center justify-between mb-5">
+              <h2 className="text-xl font-bold text-gray-900">Avaliar consulta</h2>
+              <button onClick={onClose} className="p-2 hover:bg-gray-100 rounded-full">
+                <X size={18} />
+              </button>
             </div>
-          ) : (
-            <form onSubmit={handleSubmit} className="p-8 space-y-6">
-              <div className="flex justify-between items-center">
-                <h3 className="text-xl font-bold text-gray-900">Avaliar Atendimento</h3>
-                <button type="button" onClick={onClose} className="text-gray-400 hover:text-gray-600">
-                  <X size={20} />
+
+            {isSubmitted ? (
+              <div className="text-center py-8">
+                <div className="w-16 h-16 bg-green-100 rounded-full flex items-center justify-center mx-auto mb-4">
+                  <CheckCircle size={32} className="text-green-600" />
+                </div>
+                <h3 className="text-xl font-bold text-gray-900 mb-2">Avaliação enviada!</h3>
+                <p className="text-gray-600 mb-6">Obrigado por avaliar sua consulta com {appointment.doctorName}.</p>
+                <button onClick={onClose} className="px-8 py-3 bg-[#007e65] text-white rounded-xl font-bold hover:bg-[#006354]">
+                  Fechar
                 </button>
               </div>
+            ) : (
+              <>
+                {/* Doctor Info */}
+                <div className="flex items-center gap-3 p-3 bg-gray-50 rounded-xl mb-5">
+                  <div className="w-12 h-12 bg-[#007e65] rounded-xl flex items-center justify-center text-white font-bold text-lg">
+                    {appointment.doctorName[0]}
+                  </div>
+                  <div>
+                    <p className="font-semibold text-gray-900">{appointment.doctorName}</p>
+                    <p className="text-sm text-gray-500">{appointment.specialtyName}</p>
+                  </div>
+                </div>
 
-              <div className="text-center space-y-2">
-                <p className="text-sm text-gray-500">Como foi sua consulta com</p>
-                <p className="font-bold text-blue-600">{appointment.doctorName}?</p>
-              </div>
+                {/* Stars */}
+                <div className="text-center mb-5">
+                  <p className="text-sm font-semibold text-gray-600 mb-3">Como você avalia esta consulta?</p>
+                  <div className="flex justify-center gap-2 mb-2">
+                    {[1, 2, 3, 4, 5].map(star => (
+                      <button
+                        key={star}
+                        onMouseEnter={() => setHoveredRating(star)}
+                        onMouseLeave={() => setHoveredRating(0)}
+                        onClick={() => setRating(star)}
+                        className="transition-transform hover:scale-110"
+                      >
+                        <Star
+                          size={36}
+                          className={
+                            star <= (hoveredRating || rating)
+                              ? 'text-yellow-400 fill-yellow-400'
+                              : 'text-gray-300'
+                          }
+                        />
+                      </button>
+                    ))}
+                  </div>
+                  {(hoveredRating || rating) > 0 && (
+                    <motion.p
+                      key={hoveredRating || rating}
+                      initial={{ opacity: 0, y: -5 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      className="text-sm font-semibold text-[#007e65]"
+                    >
+                      {ratingLabels[hoveredRating || rating]}
+                    </motion.p>
+                  )}
+                </div>
 
-              <div className="flex justify-center gap-2">
-                {[1, 2, 3, 4, 5].map((star) => (
-                  <button
-                    key={star}
-                    type="button"
-                    onClick={() => setRating(star)}
-                    onMouseEnter={() => setHover(star)}
-                    onMouseLeave={() => setHover(0)}
-                    className="p-1 transition-transform active:scale-90"
-                  >
-                    <Star 
-                      size={32} 
-                      className={`${
-                        (hover || rating) >= star ? 'fill-yellow-400 text-yellow-400' : 'text-gray-200'
-                      } transition-colors`}
-                    />
-                  </button>
-                ))}
-              </div>
+                {/* Comment */}
+                <div className="mb-4">
+                  <label className="block text-sm font-semibold text-gray-600 mb-2">Comentário (opcional)</label>
+                  <textarea
+                    value={comment}
+                    onChange={e => setComment(e.target.value)}
+                    placeholder="Conte como foi sua experiência..."
+                    className="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-[#007e65] resize-none"
+                    rows={3}
+                    maxLength={500}
+                  />
+                  <p className="text-xs text-gray-400 text-right mt-1">{comment.length}/500</p>
+                </div>
 
-              <div className="space-y-2">
-                <label className="text-xs font-bold text-gray-400 uppercase tracking-widest">Comentário (Opcional)</label>
-                <textarea
-                  className="w-full p-4 bg-gray-50 border-none focus:ring-2 focus:ring-blue-500 rounded-2xl text-sm min-h-[100px] resize-none"
-                  placeholder="Conte-nos como foi sua experiência..."
-                  value={comment}
-                  onChange={(e) => setComment(e.target.value)}
-                />
-              </div>
+                {/* Anonymous */}
+                <label className="flex items-center gap-2 cursor-pointer mb-4">
+                  <input
+                    type="checkbox"
+                    checked={isAnonymous}
+                    onChange={e => setIsAnonymous(e.target.checked)}
+                    className="w-4 h-4 accent-[#007e65]"
+                  />
+                  <span className="text-sm text-gray-600">Publicar como anônimo</span>
+                </label>
 
-              <button
-                type="submit"
-                disabled={isSubmitting || rating === 0}
-                className="w-full bg-blue-600 text-white py-4 rounded-2xl font-bold hover:bg-blue-700 transition-all shadow-lg shadow-blue-100 disabled:opacity-50 flex items-center justify-center gap-2"
-              >
-                {isSubmitting ? <Loader2 className="animate-spin" /> : <MessageSquare size={18} />}
-                {isSubmitting ? 'Enviando...' : 'Enviar Avaliação'}
-              </button>
-            </form>
-          )}
+                {error && (
+                  <div className="flex items-center gap-2 p-3 bg-red-50 text-red-700 rounded-xl text-sm mb-4">
+                    <AlertCircle size={16} />
+                    {error}
+                  </div>
+                )}
+
+                <button
+                  onClick={handleSubmit}
+                  disabled={rating === 0 || isSubmitting}
+                  className="w-full py-3 bg-[#007e65] text-white rounded-xl font-bold hover:bg-[#006354] transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                >
+                  {isSubmitting ? (
+                    <><div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" /> Enviando...</>
+                  ) : (
+                    <>Enviar avaliação</>
+                  )}
+                </button>
+              </>
+            )}
+          </div>
         </motion.div>
-      </div>
+      </motion.div>
     </AnimatePresence>
   );
 }

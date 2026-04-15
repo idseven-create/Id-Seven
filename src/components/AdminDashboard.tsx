@@ -1,1441 +1,1023 @@
 import { useState, useEffect } from 'react';
-import { db, collection, onSnapshot, query, orderBy, updateDoc, doc, Timestamp, addDoc, handleFirestoreError, OperationType, setDoc, where, limit, arrayUnion } from '../firebase';
-import { Appointment, ExamBooking, UserProfile, Clinic, AuditLog } from '../types';
+import { db, collection, onSnapshot, query, orderBy, updateDoc, doc, Timestamp, addDoc, handleFirestoreError, OperationType, setDoc, where, deleteDoc, limit } from '../firebase';
+import { Appointment, ExamBooking, UserProfile, Clinic, AuditLog, ClinicConfig } from '../types';
 import { motion, AnimatePresence } from 'motion/react';
-import { Calendar, Clock, User, CheckCircle2, XCircle, ExternalLink, Activity, Search, FileText, Bell, MessageSquare, Video, Microscope, Phone, ShieldCheck, Globe, CreditCard, Zap, ChevronRight, Palette, Image as ImageIcon, Save, Loader2, X, Shield, Download, Plus, BrainCircuit, MapPin, Mail } from 'lucide-react';
+import {
+  Calendar, Clock, User, CheckCircle2, XCircle, Activity, Search, FileText, Bell,
+  MessageSquare, Video, Microscope, Phone, ShieldCheck, Globe, CreditCard, Zap,
+  ChevronRight, Palette, Save, Loader2, X, Shield, Download, Plus, BrainCircuit,
+  MapPin, Mail, Settings, Users, BarChart3, Building2, Eye, Edit3, Trash2,
+  TrendingUp, DollarSign, Star, RefreshCw, AlertCircle, CheckCircle,
+  LayoutDashboard, UserCheck, UserX, Hash, Stethoscope, ChevronDown, ChevronUp,
+  Filter, PieChart, Package, Lock, Unlock, LogOut, Image as ImageIcon
+} from 'lucide-react';
 import { MedicalRecordModal } from './MedicalRecordModal';
 import { ChatRoom } from './ChatRoom';
 import { TeleconsultationRoom } from './TeleconsultationRoom';
-import { sendNotification } from './NotificationCenter';
-import { NotificationService } from '../services/NotificationService';
 import { AppointmentTracking } from './AppointmentTracking';
 import { PopulationHealthDashboard } from './PopulationHealthDashboard';
 import { formatDateBR, formatDateTimeBR } from '../lib/utils';
-import { ClinicConfig } from '../types';
+import { cn } from '../lib/utils';
+import { auth } from '../firebase';
+import { signOut } from 'firebase/auth';
 
 interface AdminDashboardProps {
   onNavigate?: (view: any) => void;
 }
 
+type AdminView = 'dashboard' | 'appointments' | 'exams' | 'users' | 'approvals' | 'clinics' | 'branding' | 'billing' | 'analytics' | 'audit' | 'settings';
+
+const STATUS_COLORS: Record<string, string> = {
+  pending: 'bg-yellow-100 text-yellow-700 border-yellow-200',
+  confirmed: 'bg-blue-100 text-blue-700 border-blue-200',
+  arrived: 'bg-purple-100 text-purple-700 border-purple-200',
+  in_progress: 'bg-orange-100 text-orange-700 border-orange-200',
+  completed: 'bg-green-100 text-green-700 border-green-200',
+  cancelled: 'bg-red-100 text-red-700 border-red-200',
+  no_show: 'bg-gray-100 text-gray-700 border-gray-200',
+};
+
+const STATUS_LABELS: Record<string, string> = {
+  pending: 'Pendente',
+  confirmed: 'Confirmado',
+  arrived: 'Chegou',
+  in_progress: 'Em Atendimento',
+  completed: 'Concluído',
+  cancelled: 'Cancelado',
+  no_show: 'Não Compareceu',
+};
+
 export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
+  const [viewMode, setViewMode] = useState<AdminView>('dashboard');
   const [appointments, setAppointments] = useState<Appointment[]>([]);
-  const [filter, setFilter] = useState<'all' | 'pending' | 'confirmed' | 'completed' | 'cancelled'>('all');
+  const [examBookings, setExamBookings] = useState<ExamBooking[]>([]);
+  const [users, setUsers] = useState<UserProfile[]>([]);
+  const [pendingUsers, setPendingUsers] = useState<UserProfile[]>([]);
+  const [clinics, setClinics] = useState<Clinic[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+
+  const [filter, setFilter] = useState('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedAppointment, setSelectedAppointment] = useState<Appointment | null>(null);
   const [isRecordModalOpen, setIsRecordModalOpen] = useState(false);
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [isActiveCallOpen, setIsActiveCallOpen] = useState(false);
-  const [examBookings, setExamBookings] = useState<ExamBooking[]>([]);
-  const [viewMode, setViewMode] = useState<'appointments' | 'exams' | 'users' | 'approvals' | 'clinics' | 'checklist' | 'whatsapp_test' | 'audit' | 'billing' | 'population_health'>('appointments');
-  const [users, setUsers] = useState<UserProfile[]>([]);
-  const [pendingUsers, setPendingUsers] = useState<UserProfile[]>([]);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
+  const [trackingAppointment, setTrackingAppointment] = useState<Appointment | null>(null);
+  const [isAddingClinic, setIsAddingClinic] = useState(false);
+  const [newClinic, setNewClinic] = useState({ name: '', address: '', city: '', state: 'SP', phone: '' });
+
+  // Branding State
+  const [selectedClinicForBranding, setSelectedClinicForBranding] = useState<Clinic | null>(null);
+  const [isSavingBranding, setIsSavingBranding] = useState(false);
+  const [brandingForm, setBrandingForm] = useState({
+    name: '', logoUrl: '', faviconUrl: '',
+    primaryColor: '#007e65', secondaryColor: '#4f46e5',
+    hostname: '', modules: { telemedicine: true, exams: true, pharmacy: false, ai: true } as Record<string, boolean>
+  });
+
+  const tenantId = window.location.hostname;
 
   useEffect(() => {
-    const tenantId = window.location.hostname;
-    const q = query(
-      collection(db, 'users'), 
-      where('tenantId', '==', tenantId),
-      where('status', '==', 'pending_approval'),
-      orderBy('createdAt', 'desc')
-    );
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const data = snapshot.docs.map(doc => ({ uid: doc.id, ...doc.data() } as UserProfile));
-      setPendingUsers(data);
-    });
-    return () => unsubscribe();
+    const q = query(collection(db, 'appointments'), where('tenantId', '==', tenantId), orderBy('createdAt', 'desc'));
+    return onSnapshot(q, snap => setAppointments(snap.docs.map(d => ({ id: d.id, ...d.data() } as Appointment))));
   }, []);
+
+  useEffect(() => {
+    const q = query(collection(db, 'exam_bookings'), where('tenantId', '==', tenantId), orderBy('createdAt', 'desc'));
+    return onSnapshot(q, snap => setExamBookings(snap.docs.map(d => ({ id: d.id, ...d.data() } as ExamBooking))));
+  }, []);
+
+  useEffect(() => {
+    const q = query(collection(db, 'users'), where('tenantId', '==', tenantId), orderBy('createdAt', 'desc'));
+    return onSnapshot(q, snap => {
+      const data = snap.docs.map(d => ({ uid: d.id, ...d.data() } as UserProfile));
+      setUsers(data);
+      setPendingUsers(data.filter(u => u.status === 'pending_approval'));
+    });
+  }, []);
+
+  useEffect(() => {
+    const q = query(collection(db, 'clinics'), where('tenantId', '==', tenantId));
+    return onSnapshot(q, snap => setClinics(snap.docs.map(d => ({ id: d.id, ...d.data() } as Clinic))));
+  }, []);
+
+  useEffect(() => {
+    const q = query(
+      collection(db, 'audit_logs'),
+      where('tenantId', '==', tenantId),
+      orderBy('createdAt', 'desc'),
+      limit(100)
+    );
+    return onSnapshot(q, snap => setAuditLogs(snap.docs.map(d => ({ id: d.id, ...d.data() } as AuditLog))));
+  }, []);
+
+  useEffect(() => {
+    if (selectedClinicForBranding) {
+      const unsubscribe = onSnapshot(doc(db, 'clinic_configs', selectedClinicForBranding.id), snap => {
+        if (snap.exists()) {
+          const data = snap.data() as ClinicConfig;
+          setBrandingForm({
+            name: data.name || selectedClinicForBranding.name,
+            logoUrl: data.logoUrl || '',
+            faviconUrl: data.faviconUrl || '',
+            primaryColor: data.primaryColor || '#007e65',
+            secondaryColor: data.secondaryColor || '#4f46e5',
+            hostname: data.hostname || '',
+            modules: data.modules || { telemedicine: true, exams: true, pharmacy: false, ai: true }
+          });
+        }
+      });
+      return unsubscribe;
+    }
+  }, [selectedClinicForBranding]);
 
   const handleApprove = async (user: UserProfile) => {
     setActionLoading(user.uid);
     try {
-      const tempPassword = Math.random().toString(36).slice(-8);
-      
-      const response = await fetch((import.meta.env.VITE_API_URL || '') + '/api/admin/approve', {
+      await fetch('/api/admin/approve', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          userId: user.uid,
-          email: user.email,
-          name: user.name,
-          role: user.requestedRole || 'doctor',
-          password: tempPassword
-        })
+        body: JSON.stringify({ userId: user.uid, email: user.email, name: user.name, role: user.requestedRole || 'doctor' })
       });
-
-      if (!response.ok) throw new Error('Falha ao aprovar');
-      
-      alert(`Usuário ${user.name} aprovado! E-mail enviado.`);
-    } catch (error) {
-      console.error(error);
-      alert('Erro ao aprovar usuário.');
+      alert(`Usuário ${user.name} aprovado!`);
+    } catch (err) {
+      console.error(err);
     } finally {
       setActionLoading(null);
     }
   };
 
   const handleReject = async (userId: string) => {
-    if (!window.confirm('Tem certeza que deseja rejeitar esta solicitação?')) return;
-    
+    if (!confirm('Rejeitar esta solicitação?')) return;
     setActionLoading(userId);
     try {
-      await updateDoc(doc(db, 'users', userId), {
-        status: 'rejected'
-      });
-    } catch (error) {
-      console.error(error);
-      alert('Erro ao rejeitar usuário.');
+      await updateDoc(doc(db, 'users', userId), { status: 'rejected' });
     } finally {
       setActionLoading(null);
     }
   };
-  const [clinics, setClinics] = useState<Clinic[]>([]);
-  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
-  const [isAddingClinic, setIsAddingClinic] = useState(false);
-  const [newClinic, setNewClinic] = useState({ name: '', address: '', city: '', state: '', phone: '', imageUrl: 'https://picsum.photos/seed/clinic/800/600' });
-  
-  // Branding State
-  const [selectedClinicForBranding, setSelectedClinicForBranding] = useState<Clinic | null>(null);
-  const [trackingAppointment, setTrackingAppointment] = useState<Appointment | null>(null);
-  const [isSavingBranding, setIsSavingBranding] = useState(false);
-  const [brandingForm, setBrandingForm] = useState({
-    name: '',
-    logoUrl: '',
-    faviconUrl: '',
-    primaryColor: '#2563eb',
-    secondaryColor: '#4f46e5',
-    hostname: '',
-    modules: { telemedicine: true, exams: true, pharmacy: false } as Record<string, boolean>
-  });
 
-  useEffect(() => {
-    if (!selectedClinicForBranding) return;
-    
-    const unsubscribe = onSnapshot(doc(db, 'clinic_configs', selectedClinicForBranding.id), (snapshot) => {
-      if (snapshot.exists()) {
-        const data = snapshot.data() as ClinicConfig;
-        setBrandingForm({
-          name: data.name || selectedClinicForBranding.name,
-          logoUrl: data.logoUrl || '',
-          faviconUrl: data.faviconUrl || '',
-          primaryColor: data.primaryColor || '#2563eb',
-          secondaryColor: data.secondaryColor || '#4f46e5',
-          hostname: data.hostname || '',
-          modules: data.modules || { telemedicine: true, exams: true, pharmacy: false }
-        });
-      } else {
-        setBrandingForm({
-          name: selectedClinicForBranding.name,
-          logoUrl: '',
-          faviconUrl: '',
-          primaryColor: '#2563eb',
-          secondaryColor: '#4f46e5',
-          hostname: '',
-          modules: { telemedicine: true, exams: true, pharmacy: false }
-        });
-      }
+  const handleStatusUpdate = async (apptId: string, status: string) => {
+    await updateDoc(doc(db, 'appointments', apptId), {
+      status,
+      trackingHistory: [...(appointments.find(a => a.id === apptId)?.trackingHistory || []), {
+        status, timestamp: Timestamp.now(), message: STATUS_LABELS[status] || status
+      }]
     });
-    return () => unsubscribe();
-  }, [selectedClinicForBranding]);
+  };
+
+  const handleAddClinic = async () => {
+    if (!newClinic.name || !newClinic.city) return alert('Preencha nome e cidade');
+    try {
+      await addDoc(collection(db, 'clinics'), {
+        ...newClinic,
+        tenantId,
+        coordinates: { lat: -23.5505, lng: -46.6333 },
+        imageUrl: `https://picsum.photos/seed/${Date.now()}/800/600`,
+        createdAt: Timestamp.now()
+      });
+      setIsAddingClinic(false);
+      setNewClinic({ name: '', address: '', city: '', state: 'SP', phone: '' });
+    } catch (err) {
+      console.error(err);
+    }
+  };
 
   const handleSaveBranding = async () => {
     if (!selectedClinicForBranding) return;
     setIsSavingBranding(true);
     try {
       await setDoc(doc(db, 'clinic_configs', selectedClinicForBranding.id), {
-        ...brandingForm,
-        clinicId: selectedClinicForBranding.id,
-        updatedAt: new Date()
+        ...brandingForm, clinicId: selectedClinicForBranding.id, updatedAt: Timestamp.now()
       }, { merge: true });
       setSelectedClinicForBranding(null);
-    } catch (error) {
-      console.error('Error saving branding:', error);
     } finally {
       setIsSavingBranding(false);
     }
   };
 
-  useEffect(() => {
-    const tenantId = window.location.hostname;
-    const q = query(
-      collection(db, 'appointments'), 
-      where('tenantId', '==', tenantId),
-      orderBy('createdAt', 'desc')
-    );
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Appointment));
-      setAppointments(data);
-    });
-    return () => unsubscribe();
-  }, []);
-
-  useEffect(() => {
-    const tenantId = window.location.hostname;
-    const q = query(
-      collection(db, 'exam_bookings'), 
-      where('tenantId', '==', tenantId),
-      orderBy('createdAt', 'desc')
-    );
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as ExamBooking));
-      setExamBookings(data);
-    });
-    return () => unsubscribe();
-  }, []);
-
-  useEffect(() => {
-    const tenantId = window.location.hostname;
-    const q = query(
-      collection(db, 'users'), 
-      where('tenantId', '==', tenantId),
-      orderBy('createdAt', 'desc')
-    );
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const data = snapshot.docs.map(doc => ({ uid: doc.id, ...doc.data() } as UserProfile));
-      setUsers(data);
-    });
-    return () => unsubscribe();
-  }, []);
-
-  useEffect(() => {
-    const q = query(collection(db, 'clinics'), orderBy('name', 'asc'));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Clinic));
-      setClinics(data);
-    });
-    return () => unsubscribe();
-  }, []);
-
-  useEffect(() => {
-    const tenantId = window.location.hostname;
-    const q = query(
-      collection(db, 'audit_logs'),
-      where('tenantId', '==', tenantId),
-      orderBy('createdAt', 'desc'),
-      limit(50)
-    );
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      setAuditLogs(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as AuditLog)));
-    });
-    return () => unsubscribe();
-  }, []);
-
-  const handleStatusUpdate = async (id: string, status: Appointment['status']) => {
-    try {
-      const apt = appointments.find(a => a.id === id);
-      if (!apt) return;
-
-      const statusMessages: Record<string, string> = {
-        confirmed: 'Sua consulta foi confirmada pelo médico/clínica.',
-        arrived: 'Paciente confirmou chegada na recepção. Aguarde ser chamado.',
-        in_progress: 'Consulta em andamento no consultório.',
-        completed: 'Consulta finalizada com sucesso.',
-        cancelled: 'Consulta cancelada.'
-      };
-
-      await updateDoc(doc(db, 'appointments', id), { 
-        status,
-        trackingHistory: arrayUnion({
-          status,
-          timestamp: Timestamp.now(),
-          message: statusMessages[status] || 'Status atualizado.'
-        })
-      });
-      
-      let title = '';
-      let message = '';
-      let type: 'info' | 'success' | 'warning' = 'info';
-
-      if (status === 'confirmed') {
-        title = 'Consulta Confirmada';
-        message = `Sua consulta com ${apt.doctorName} foi confirmada para ${apt.date} às ${apt.time}.`;
-        type = 'success';
-      } else if (status === 'arrived') {
-        title = 'Paciente na Recepção';
-        message = `O paciente ${apt.patientName} chegou para a consulta com ${apt.doctorName}.`;
-        type = 'info';
-      } else if (status === 'in_progress') {
-        title = 'Consulta Iniciada';
-        message = `A consulta de ${apt.patientName} com ${apt.doctorName} começou.`;
-        type = 'info';
-      } else if (status === 'completed') {
-        title = 'Consulta Concluída';
-        message = `Sua consulta com ${apt.doctorName} foi concluída. Deixe sua avaliação!`;
-        type = 'info';
-      } else if (status === 'cancelled') {
-        title = 'Consulta Cancelada';
-        message = `Sua consulta com ${apt.doctorName} foi cancelada.`;
-        type = 'warning';
-      }
-
-      if (title) {
-        await sendNotification(apt.patientUid, title, message, type);
-        
-        // WhatsApp Notification on status change
-        const patientPhone = (apt as any).patientPhone;
-        if (patientPhone) {
-          const waMessage = `*🔔 ATUALIZAÇÃO DE CONSULTA*
-
-Olá *${apt.patientName}*, o status da sua consulta mudou:
-
-📍 *Novo Status:* ${status.toUpperCase()}
-👨‍⚕️ *Médico:* ${apt.doctorName}
-🆔 *Protocolo:* ${apt.protocolNumber || 'N/A'}
-
-_${statusMessages[status] || ''}_
-
-Acompanhe em tempo real pelo seu portal!`;
-          await NotificationService.sendWhatsApp(patientPhone, waMessage);
-        }
-      }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `appointments/${id}`);
-    }
+  const handleLogout = async () => {
+    await signOut(auth);
+    onNavigate?.('home');
   };
 
-  const handleAddClinic = async () => {
-    if (!newClinic.name || !newClinic.address) return;
-    try {
-      await addDoc(collection(db, 'clinics'), newClinic);
-      setIsAddingClinic(false);
-      setNewClinic({ name: '', address: '', city: '', state: '', phone: '', imageUrl: 'https://picsum.photos/seed/clinic/800/600' });
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, 'clinics');
-    }
-  };
+  // Stats
+  const today = new Date().toISOString().split('T')[0];
+  const todayAppts = appointments.filter(a => a.date === today);
+  const revenue = appointments.filter(a => a.paymentStatus === 'paid').reduce((s, a) => s + (a.price || 0), 0);
+  const doctorCount = users.filter(u => u.role === 'doctor').length;
+  const patientCount = users.filter(u => u.role === 'patient').length;
 
-  const handleExamStatusUpdate = async (id: string, status: ExamBooking['status']) => {
-    try {
-      const booking = examBookings.find(b => b.id === id);
-      if (!booking) return;
-
-      const messages: Record<string, string> = {
-        preparing: `*🧪 ATUALIZAÇÃO DE EXAME*
-
-Olá! Seu exame de *${booking.examType}* entrou em fase de *PREPARAÇÃO*. 
-
-Por favor, siga as instruções de preparo enviadas anteriormente.`,
-        arrived: `*📍 CHEGADA CONFIRMADA*
-
-Confirmamos sua chegada ao laboratório *${booking.labName}*. 
-Por favor, aguarde na recepção, você será chamado em breve.`,
-        in_progress: `*🔬 EXAME EM REALIZAÇÃO*
-
-Seu exame de *${booking.examType}* está sendo realizado agora.`,
-        completed: `*✅ EXAME CONCLUÍDO*
-
-Seu exame foi concluído com sucesso! 
-Nossa equipe técnica já está processando os dados.`,
-        results_ready: `*📄 RESULTADOS DISPONÍVEIS*
-
-Boas notícias! Os resultados do seu exame de *${booking.examType}* já estão disponíveis na plataforma IDMedic.
-
-Acesse seu portal para visualizar.`
-      };
-
-      const newHistory = [
-        ...booking.trackingHistory,
-        {
-          status,
-          timestamp: Timestamp.now(),
-          message: messages[status] || `Status atualizado para ${status}`
-        }
-      ];
-
-      await updateDoc(doc(db, 'exam_bookings', id), { 
-        status,
-        trackingHistory: newHistory
-      });
-
-      // Real WhatsApp Notification
-      const response = await NotificationService.sendWhatsApp(booking.patientWhatsapp, messages[status] || `Status do exame atualizado para ${status}`);
-      
-      if (response.success) {
-        console.log(`[WhatsApp Notification Sent] To: ${booking.patientWhatsapp}`);
-      } else {
-        console.error(`[WhatsApp Notification Failed] To: ${booking.patientWhatsapp}`, response.details);
-      }
-      
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `exam_bookings/${id}`);
-    }
-  };
-
-  const handleUserRoleUpdate = async (userId: string, role: UserProfile['role']) => {
-    try {
-      await updateDoc(doc(db, 'users', userId), { role });
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `users/${userId}`);
-    }
-  };
-
-  const filteredAppointments = appointments.filter(apt => {
-    const matchesFilter = filter === 'all' || apt.status === filter;
-    const matchesSearch = 
-      apt.doctorName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      apt.patientName.toLowerCase().includes(searchTerm.toLowerCase());
-    return matchesFilter && matchesSearch;
+  const filteredAppointments = appointments.filter(a => {
+    const matchFilter = filter === 'all' || a.status === filter;
+    const matchSearch = !searchTerm || a.patientName?.toLowerCase().includes(searchTerm.toLowerCase()) || a.doctorName?.toLowerCase().includes(searchTerm.toLowerCase());
+    return matchFilter && matchSearch;
   });
 
-  const filteredExams = examBookings.filter(booking => {
-    return booking.patientName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-           booking.examType.toLowerCase().includes(searchTerm.toLowerCase()) ||
-           booking.labName.toLowerCase().includes(searchTerm.toLowerCase());
-  });
-
-  const stats = {
-    total: appointments.length,
-    pending: appointments.filter(a => a.status === 'pending').length,
-    confirmed: appointments.filter(a => a.status === 'confirmed').length,
-    completed: appointments.filter(a => a.status === 'completed').length,
-  };
+  const MENU_ITEMS = [
+    { id: 'dashboard', label: 'Painel', icon: LayoutDashboard },
+    { id: 'appointments', label: 'Consultas', icon: Calendar, badge: todayAppts.length },
+    { id: 'exams', label: 'Exames', icon: Microscope },
+    { id: 'users', label: 'Usuários', icon: Users },
+    { id: 'approvals', label: 'Aprovações', icon: UserCheck, badge: pendingUsers.length },
+    { id: 'clinics', label: 'Clínicas', icon: Building2 },
+    { id: 'branding', label: 'Personalização', icon: Palette },
+    { id: 'analytics', label: 'Analytics', icon: BarChart3 },
+    { id: 'billing', label: 'Financeiro', icon: DollarSign },
+    { id: 'audit', label: 'Auditoria', icon: Shield },
+    { id: 'settings', label: 'Configurações', icon: Settings },
+  ] as const;
 
   return (
-    <div className="min-h-screen bg-gray-50 pt-24 pb-20">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 mb-12">
-          <div>
-            <h1 className="text-3xl font-bold text-gray-900 tracking-tight">Painel Administrativo</h1>
-            <p className="text-gray-500 mt-1">Gerencie todos os agendamentos da plataforma.</p>
-          </div>
-          
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-            {[
-              { label: 'Total', value: stats.total, color: 'blue' },
-              { label: 'Pendentes', value: stats.pending, color: 'yellow' },
-              { label: 'Confirmados', value: stats.confirmed, color: 'green' },
-              { label: 'Concluídos', value: stats.completed, color: 'purple' },
-            ].map((stat, i) => (
-              <div key={i} className="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm">
-                <p className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-1">{stat.label}</p>
-                <p className={`text-2xl font-bold text-${stat.color}-600`}>{stat.value}</p>
-              </div>
-            ))}
+    <div className="min-h-screen bg-gray-50 flex">
+      {/* Sidebar */}
+      <div className="w-64 bg-gray-900 text-white flex flex-col">
+        <div className="p-5 border-b border-gray-800">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 bg-[#007e65] rounded-lg flex items-center justify-center">
+              <Activity size={18} />
+            </div>
+            <div>
+              <div className="font-bold text-sm">IDMedic Admin</div>
+              <div className="text-xs text-gray-400 truncate max-w-[140px]">{tenantId}</div>
+            </div>
           </div>
         </div>
 
-        <div className="bg-white rounded-[2rem] border border-gray-100 shadow-xl shadow-gray-200/50 overflow-hidden">
-          <div className="p-6 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-gray-50/50">
-            <div className="flex items-center gap-4 w-full sm:w-auto">
-              <div className="flex bg-gray-100 p-1 rounded-xl">
-                <button 
-                  onClick={() => setViewMode('appointments')}
-                  className={`px-4 py-2 rounded-lg text-xs font-bold transition-all ${viewMode === 'appointments' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
-                >
-                  Consultas
-                </button>
-                <button 
-                  onClick={() => setViewMode('exams')}
-                  className={`px-4 py-2 rounded-lg text-xs font-bold transition-all ${viewMode === 'exams' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
-                >
-                  Exames
-                </button>
-                <button 
-                  onClick={() => setViewMode('users')}
-                  className={`px-4 py-2 rounded-lg text-xs font-bold transition-all ${viewMode === 'users' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
-                >
-                  Usuários
-                </button>
-                <button 
-                  onClick={() => setViewMode('approvals')}
-                  className={`px-4 py-2 rounded-lg text-xs font-bold transition-all relative ${viewMode === 'approvals' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
-                >
-                  Aprovações
-                  {pendingUsers.length > 0 && (
-                    <span className="absolute -top-1 -right-1 w-4 h-4 bg-red-500 text-white text-[10px] rounded-full flex items-center justify-center">
-                      {pendingUsers.length}
-                    </span>
-                  )}
-                </button>
-                <button 
-                  onClick={() => setViewMode('clinics')}
-                  className={`px-4 py-2 rounded-lg text-xs font-bold transition-all ${viewMode === 'clinics' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
-                >
-                  Clínicas
-                </button>
-                <button 
-                  onClick={() => setViewMode('checklist')}
-                  className={`px-4 py-2 rounded-lg text-xs font-bold transition-all ${viewMode === 'checklist' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
-                >
-                  Checklist
-                </button>
-                <button 
-                  onClick={() => setViewMode('whatsapp_test')}
-                  className={`px-4 py-2 rounded-lg text-xs font-bold transition-all ${viewMode === 'whatsapp_test' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
-                >
-                  Teste WhatsApp
-                </button>
-                <button 
-                  onClick={() => setViewMode('audit')}
-                  className={`px-4 py-2 rounded-lg text-xs font-bold transition-all ${viewMode === 'audit' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
-                >
-                  Auditoria
-                </button>
-                <button 
-                  onClick={() => setViewMode('billing')}
-                  className={`px-4 py-2 rounded-lg text-xs font-bold transition-all ${viewMode === 'billing' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
-                >
-                  Faturamento TISS
-                </button>
-                <button 
-                  onClick={() => setViewMode('population_health')}
-                  className={`px-4 py-2 rounded-lg text-xs font-bold transition-all ${viewMode === 'population_health' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
-                >
-                  Saúde Populacional
-                </button>
-                {onNavigate && (
-                  <button 
-                    onClick={() => onNavigate('tv')}
-                    className="px-4 py-2 rounded-lg text-xs font-bold bg-blue-600 text-white hover:bg-blue-700 transition-all flex items-center gap-2"
-                  >
-                    <Activity size={14} />
-                    Painel TV
-                  </button>
-                )}
-              </div>
-              <div className="flex items-center gap-2 bg-white px-4 py-2 rounded-xl border border-gray-200 flex-1 max-w-md">
-                <Search size={18} className="text-gray-400" />
-                <input 
-                  type="text" 
-                  placeholder="Buscar por médico ou paciente..."
-                  className="bg-transparent border-none focus:ring-0 text-sm w-full"
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                />
-              </div>
-            </div>
-            
-            {viewMode === 'appointments' && (
-              <div className="flex gap-2 overflow-x-auto pb-2 sm:pb-0">
-                {['all', 'pending', 'confirmed', 'completed', 'cancelled'].map((f) => (
-                  <button
-                    key={f}
-                    onClick={() => setFilter(f as any)}
-                    className={`px-4 py-2 rounded-xl text-xs font-bold uppercase tracking-wider transition-all whitespace-nowrap ${
-                      filter === f 
-                        ? 'bg-blue-600 text-white shadow-lg shadow-blue-100' 
-                        : 'bg-white text-gray-500 border border-gray-200 hover:bg-gray-50'
-                    }`}
-                  >
-                    {f === 'all' ? 'Todos' : f}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {viewMode === 'appointments' ? (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left">
-                <thead>
-                  <tr className="text-xs font-bold text-gray-400 uppercase tracking-wider border-b border-gray-100">
-                    <th className="px-6 py-4">Paciente</th>
-                    <th className="px-6 py-4">Médico</th>
-                    <th className="px-6 py-4">Data/Hora</th>
-                    <th className="px-6 py-4">Status</th>
-                    <th className="px-6 py-4 text-right">Ações</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-50">
-                  {filteredAppointments.map((apt) => (
-                    <tr key={apt.id} className="hover:bg-gray-50/50 transition-colors">
-                      <td className="px-6 py-4">
-                        <div className="flex items-center gap-3">
-                          <div className="w-8 h-8 bg-blue-100 rounded-full flex items-center justify-center text-blue-600">
-                            <User size={16} />
-                          </div>
-                          <div>
-                            <p className="font-bold text-gray-900 text-sm">{apt.patientName}</p>
-                            <p className="text-xs text-gray-500">{apt.patientEmail}</p>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="px-6 py-4">
-                        <p className="font-semibold text-gray-900 text-sm">{apt.doctorName}</p>
-                      </td>
-                      <td className="px-6 py-4">
-                        <div className="text-sm text-gray-600">
-                          <p className="flex items-center gap-1"><Calendar size={12} /> {apt.date}</p>
-                          <p className="flex items-center gap-1"><Clock size={12} /> {apt.time}</p>
-                        </div>
-                      </td>
-                      <td className="px-6 py-4">
-                        <span className={`px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider ${
-                          apt.status === 'confirmed' ? 'bg-green-100 text-green-700' :
-                          apt.status === 'arrived' ? 'bg-yellow-100 text-yellow-700' :
-                          apt.status === 'in_progress' ? 'bg-purple-100 text-purple-700' :
-                          apt.status === 'pending' ? 'bg-blue-100 text-blue-700' :
-                          apt.status === 'completed' ? 'bg-gray-100 text-gray-700' :
-                          'bg-red-100 text-red-700'
-                        }`}>
-                          {apt.status}
-                        </span>
-                      </td>
-                      <td className="px-6 py-4 text-right">
-                        <div className="flex items-center justify-end gap-2">
-                          {apt.rndsSyncStatus?.status === 'synced' && (
-                            <div className="p-2 text-blue-600" title="Sincronizado com RNDS">
-                              <Globe size={18} />
-                            </div>
-                          )}
-                          {apt.status === 'pending' && (
-                            <button 
-                              onClick={() => handleStatusUpdate(apt.id, 'confirmed')}
-                              className="p-2 text-green-600 hover:bg-green-50 rounded-lg transition-colors"
-                              title="Confirmar"
-                            >
-                              <CheckCircle2 size={18} />
-                            </button>
-                          )}
-                          {apt.status === 'confirmed' && (
-                            <button 
-                              onClick={() => handleStatusUpdate(apt.id, 'arrived')}
-                              className="p-2 text-yellow-600 hover:bg-yellow-50 rounded-lg transition-colors"
-                              title="Marcar Chegada"
-                            >
-                              <MapPin size={18} />
-                            </button>
-                          )}
-                          {apt.status === 'arrived' && (
-                            <button 
-                              onClick={() => handleStatusUpdate(apt.id, 'in_progress')}
-                              className="p-2 text-purple-600 hover:bg-purple-50 rounded-lg transition-colors"
-                              title="Iniciar Consulta"
-                            >
-                              <Activity size={18} />
-                            </button>
-                          )}
-                          {apt.status === 'in_progress' && (
-                            <button 
-                              onClick={() => handleStatusUpdate(apt.id, 'completed')}
-                              className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
-                              title="Concluir"
-                            >
-                              <CheckCircle2 size={18} />
-                            </button>
-                          )}
-                          <button 
-                            onClick={() => setTrackingAppointment(apt)}
-                            className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
-                            title="Rastrear"
-                          >
-                            <MapPin size={18} />
-                          </button>
-                          {apt.status !== 'cancelled' && apt.status !== 'completed' && (
-                            <button 
-                              onClick={() => handleStatusUpdate(apt.id, 'cancelled')}
-                              className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                              title="Cancelar"
-                            >
-                              <XCircle size={18} />
-                            </button>
-                          )}
-                          {apt.status === 'completed' && (
-                            <button 
-                              onClick={() => {
-                                setSelectedAppointment(apt);
-                                setIsRecordModalOpen(true);
-                              }}
-                              className="p-2 text-purple-600 hover:bg-purple-50 rounded-lg transition-colors"
-                              title="Prontuário"
-                            >
-                              <FileText size={18} />
-                            </button>
-                          )}
-                          {apt.teleconsultationLink && apt.status === 'confirmed' && (
-                            <button 
-                              onClick={() => {
-                                setSelectedAppointment(apt);
-                                setIsActiveCallOpen(true);
-                              }}
-                              className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
-                              title="Entrar na Consulta"
-                            >
-                              <Video size={18} />
-                            </button>
-                          )}
-                          <button 
-                            onClick={() => {
-                              setSelectedAppointment(apt);
-                              setIsChatOpen(true);
-                            }}
-                            className="p-2 text-gray-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
-                            title="Chat"
-                          >
-                            <MessageSquare size={18} />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              {filteredAppointments.length === 0 && (
-                <div className="py-20 text-center text-gray-500">
-                  Nenhum agendamento encontrado.
-                </div>
+        <nav className="flex-1 p-3 overflow-y-auto">
+          {MENU_ITEMS.map(item => (
+            <button
+              key={item.id}
+              onClick={() => setViewMode(item.id as AdminView)}
+              className={cn(
+                'w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all mb-1',
+                viewMode === item.id ? 'bg-[#007e65] text-white' : 'text-gray-400 hover:bg-gray-800 hover:text-white'
               )}
-            </div>
-          ) : viewMode === 'exams' ? (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left">
-                <thead>
-                  <tr className="text-xs font-bold text-gray-400 uppercase tracking-wider border-b border-gray-100">
-                    <th className="px-6 py-4">Paciente</th>
-                    <th className="px-6 py-4">Exame / Lab</th>
-                    <th className="px-6 py-4">Protocolo / Prioridade</th>
-                    <th className="px-6 py-4">Data/Hora</th>
-                    <th className="px-6 py-4">Status</th>
-                    <th className="px-6 py-4 text-right">Ações</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-50">
-                  {filteredExams.map((booking) => (
-                    <tr key={booking.id} className="hover:bg-gray-50/50 transition-colors">
-                      <td className="px-6 py-4">
-                        <div className="flex items-center gap-3">
-                          <div className="w-8 h-8 bg-green-100 rounded-full flex items-center justify-center text-green-600">
-                            <User size={16} />
-                          </div>
-                          <div>
-                            <p className="font-bold text-gray-900 text-sm">{booking.patientName}</p>
-                            <p className="text-xs text-gray-500 flex items-center gap-1">
-                              <Phone size={10} /> {booking.patientWhatsapp}
-                            </p>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="px-6 py-4">
-                        <p className="font-bold text-gray-900 text-sm">{booking.examType}</p>
-                        <p className="text-[10px] text-gray-400 uppercase font-bold tracking-widest">{booking.labName}</p>
-                      </td>
-                      <td className="px-6 py-4">
-                        <p className="text-xs font-bold text-gray-900 mb-1">{booking.protocolNumber || 'N/A'}</p>
-                        <span className={`text-[9px] font-bold uppercase px-2 py-0.5 rounded-full ${
-                          booking.priority === 'urgent' ? 'bg-red-100 text-red-700' :
-                          booking.priority === 'preferential' ? 'bg-amber-100 text-amber-700' :
-                          'bg-blue-100 text-blue-700'
-                        }`}>
-                          {booking.priority === 'preferential' ? 'Preferencial' : booking.priority || 'Normal'}
-                        </span>
-                      </td>
-                      <td className="px-6 py-4">
-                        <div className="text-sm text-gray-600">
-                          <p className="flex items-center gap-1"><Calendar size={12} /> {formatDateBR(booking.date)}</p>
-                          <p className="flex items-center gap-1"><Clock size={12} /> {booking.time}</p>
-                        </div>
-                      </td>
-                      <td className="px-6 py-4">
-                        <select 
-                          value={booking.status}
-                          onChange={(e) => handleExamStatusUpdate(booking.id, e.target.value as ExamBooking['status'])}
-                          className={`text-[10px] font-bold uppercase tracking-wider px-3 py-1 rounded-full border-none focus:ring-2 focus:ring-blue-500 ${
-                            booking.status === 'completed' ? 'bg-green-100 text-green-700' :
-                            booking.status === 'in_progress' ? 'bg-purple-100 text-purple-700' :
-                            booking.status === 'results_ready' ? 'bg-blue-100 text-blue-700' :
-                            'bg-gray-100 text-gray-700'
-                          }`}
-                        >
-                          <option value="scheduled">Agendado</option>
-                          <option value="preparing">Preparação</option>
-                          <option value="arrived">Chegou</option>
-                          <option value="in_progress">Em Realização</option>
-                          <option value="completed">Concluído</option>
-                          <option value="results_ready">Resultado Pronto</option>
-                        </select>
-                      </td>
-                      <td className="px-6 py-4 text-right">
-                        <button 
-                          onClick={() => window.open(`https://wa.me/${booking.patientWhatsapp.replace(/\D/g, '')}`, '_blank')}
-                          className="p-2 text-green-600 hover:bg-green-50 rounded-lg transition-colors"
-                          title="WhatsApp"
-                        >
-                          <Phone size={18} />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              {filteredExams.length === 0 && (
-                <div className="py-20 text-center text-gray-500">
-                  Nenhum exame encontrado.
-                </div>
+            >
+              <item.icon size={17} />
+              <span className="flex-1 text-left">{item.label}</span>
+              {'badge' in item && item.badge > 0 && (
+                <span className="bg-red-500 text-white text-xs rounded-full w-5 h-5 flex items-center justify-center">{item.badge}</span>
               )}
-            </div>
-          ) : viewMode === 'approvals' ? (
-            <div className="divide-y divide-gray-100">
-              {pendingUsers.length === 0 ? (
-                <div className="p-12 text-center text-gray-500">Nenhuma solicitação pendente no momento.</div>
-              ) : (
-                pendingUsers.map(user => (
-                  <div key={user.uid} className="p-6 hover:bg-gray-50 transition-colors flex items-center justify-between">
-                    <div className="flex items-center gap-4">
-                      <div className="w-12 h-12 bg-blue-100 text-blue-600 rounded-full flex items-center justify-center font-bold text-xl">
-                        {user.name.charAt(0)}
-                      </div>
-                      <div>
-                        <h3 className="font-bold text-gray-900">{user.name}</h3>
-                        <div className="flex items-center gap-4 mt-1 text-sm text-gray-500">
-                          <span className="flex items-center gap-1"><Mail size={14} /> {user.email}</span>
-                          <span className="px-2 py-0.5 bg-gray-100 rounded-full text-xs font-medium">
-                            {user.requestedRole === 'doctor' ? 'Médico' : user.requestedRole === 'clinic' ? 'Clínica' : 'Staff'}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                    
-                    <div className="flex items-center gap-3">
-                      <button 
-                        onClick={() => handleReject(user.uid)}
-                        disabled={actionLoading === user.uid}
-                        className="p-2 text-red-600 hover:bg-red-50 rounded-full transition-colors disabled:opacity-50"
-                        title="Rejeitar"
-                      >
-                        <XCircle size={24} />
-                      </button>
-                      <button 
-                        onClick={() => handleApprove(user)}
-                        disabled={actionLoading === user.uid}
-                        className="flex items-center gap-2 px-4 py-2 bg-green-600 hover:bg-green-700 text-white font-medium rounded-full transition-colors disabled:opacity-50"
-                      >
-                        {actionLoading === user.uid ? 'Processando...' : (
-                          <>
-                            <CheckCircle2 size={18} />
-                            Aprovar e Enviar Acesso
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          ) : viewMode === 'users' ? (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left">
-                <thead>
-                  <tr className="text-xs font-bold text-gray-400 uppercase tracking-wider border-b border-gray-100">
-                    <th className="px-6 py-4">Usuário</th>
-                    <th className="px-6 py-4">Email</th>
-                    <th className="px-6 py-4">Função</th>
-                    <th className="px-6 py-4 text-right">Ações</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-50">
-                  {users.filter(u => u.name.toLowerCase().includes(searchTerm.toLowerCase()) || u.email.toLowerCase().includes(searchTerm.toLowerCase())).map((user) => (
-                    <tr key={user.uid} className="hover:bg-gray-50/50 transition-colors">
-                      <td className="px-6 py-4 font-bold text-gray-900 text-sm">{user.name}</td>
-                      <td className="px-6 py-4 text-sm text-gray-500">{user.email}</td>
-                      <td className="px-6 py-4">
-                        <select 
-                          value={user.role}
-                          onChange={(e) => handleUserRoleUpdate(user.uid, e.target.value as any)}
-                          className="text-xs font-bold bg-gray-100 border-none rounded-lg px-3 py-1 focus:ring-2 focus:ring-blue-500"
-                        >
-                          <option value="patient">Paciente</option>
-                          <option value="doctor">Médico</option>
-                          <option value="staff">Staff/Recepção</option>
-                          <option value="admin">Admin</option>
-                        </select>
-                      </td>
-                      <td className="px-6 py-4 text-right">
-                        <button className="text-blue-600 hover:underline text-xs font-bold">Ver Perfil</button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : viewMode === 'clinics' ? (
-            <div className="p-8">
-              <div className="flex justify-between items-center mb-8">
-                <h2 className="text-xl font-bold text-gray-900">Unidades de Atendimento</h2>
-                <button 
-                  onClick={() => setIsAddingClinic(true)}
-                  className="bg-blue-600 text-white px-6 py-2 rounded-xl text-xs font-bold hover:bg-blue-700 transition-all"
-                >
-                  Nova Unidade
-                </button>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                {clinics.map((clinic) => (
-                  <div key={clinic.id} className="bg-gray-50 p-6 rounded-3xl border border-gray-100">
-                    <h3 className="font-bold text-gray-900 mb-1">{clinic.name}</h3>
-                    <p className="text-xs text-gray-500 mb-4">{clinic.address}, {clinic.city}</p>
-                    <div className="flex items-center justify-between pt-4 border-t border-gray-200">
-                      <span className="text-[10px] font-bold text-gray-400 uppercase">{clinic.phone}</span>
-                      <div className="flex gap-2">
-                        <button 
-                          onClick={() => setSelectedClinicForBranding(clinic)}
-                          className="text-indigo-600 hover:bg-indigo-50 p-2 rounded-lg transition-colors"
-                          title="Personalizar Marca"
-                        >
-                          <Palette size={16} />
-                        </button>
-                        <button className="text-blue-600 hover:underline text-xs font-bold">Editar</button>
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          ) : viewMode === 'whatsapp_test' ? (
-            <div className="p-8">
-              <div className="max-w-xl mx-auto">
-                <div className="text-center mb-8">
-                  <div className="w-16 h-16 bg-green-50 text-green-600 rounded-3xl flex items-center justify-center mx-auto mb-4">
-                    <Phone size={32} />
-                  </div>
-                  <h2 className="text-2xl font-bold text-gray-900">Teste de Integração WhatsApp</h2>
-                  <p className="text-gray-500 mt-2">Valide se as suas configurações de API estão corretas.</p>
-                </div>
+            </button>
+          ))}
+        </nav>
 
-                <div className="bg-white p-8 rounded-[2.5rem] border border-gray-100 shadow-sm">
-                  <div className="space-y-6">
-                    <div>
-                      <label className="block text-xs font-bold text-gray-400 uppercase tracking-wider mb-2">Número de Teste (com DDD)</label>
-                      <input 
-                        id="test-phone"
-                        type="text" 
-                        placeholder="Ex: 11999999999"
-                        className="w-full p-4 bg-gray-50 border-none rounded-2xl focus:ring-2 focus:ring-blue-500"
-                      />
-                    </div>
-                    <button 
-                      onClick={async () => {
-                        const phone = (document.getElementById('test-phone') as HTMLInputElement).value;
-                        if (!phone) return alert('Digite um número');
-                        const btn = document.getElementById('test-btn') as HTMLButtonElement;
-                        const resultDiv = document.getElementById('test-result');
-                        if (btn) btn.disabled = true;
-                        if (resultDiv) resultDiv.innerHTML = 'Enviando...';
-                        
-                        try {
-                          const res = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/notifications/whatsapp/test?phone=${phone}`);
-                          const data = await res.json();
-                          if (resultDiv) {
-                            resultDiv.innerHTML = `
-                              <div class="mt-4 p-4 rounded-2xl ${data.success ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-700'} text-xs">
-                                <p class="font-bold">${data.success ? 'Sucesso!' : 'Erro na API'}</p>
-                                <pre class="mt-2 overflow-auto max-h-40">${JSON.stringify(data, null, 2)}</pre>
-                              </div>
-                            `;
-                          }
-                        } catch (e: any) {
-                          if (resultDiv) resultDiv.innerHTML = `<div class="mt-4 p-4 bg-red-50 text-red-700 rounded-2xl text-xs">Erro fatal: ${e.message}</div>`;
-                        } finally {
-                          if (btn) btn.disabled = false;
-                        }
-                      }}
-                      id="test-btn"
-                      className="w-full bg-blue-600 text-white py-4 rounded-2xl font-bold hover:bg-blue-700 transition-all disabled:opacity-50"
-                    >
-                      Enviar Mensagem de Teste
-                    </button>
-                    <div id="test-result"></div>
-                  </div>
-                </div>
-
-                <div className="mt-8 p-6 bg-blue-50 rounded-3xl border border-blue-100">
-                  <h4 className="text-sm font-bold text-blue-900 mb-2">Guia de Resolução de Problemas:</h4>
-                  <ul className="text-xs text-blue-700 space-y-2 list-disc pl-4">
-                    <li><b>"Instance not found":</b> O ID da instância na URL está errado ou a instância foi removida no painel do provedor.</li>
-                    <li><b>"Unauthorized":</b> Verifique se o <b>WHATSAPP_API_KEY</b> está correto.</li>
-                    <li><b>Dica:</b> Use <code>{"{{INSTANCE}}"}</code> na URL para que o sistema preencha automaticamente com o valor de <b>WHATSAPP_INSTANCE</b>.</li>
-                    <li><b>Exemplo Z-API:</b> <code>https://api.z-api.io/instances/{"{{INSTANCE}}"}/token/{"{{TOKEN}}"}/send-text</code></li>
-                  </ul>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="p-8">
-              <div className="max-w-3xl mx-auto space-y-8">
-                <div className="text-center mb-12">
-                  <div className="w-16 h-16 bg-blue-50 text-blue-600 rounded-3xl flex items-center justify-center mx-auto mb-4">
-                    <Zap size={32} />
-                  </div>
-                  <h2 className="text-2xl font-bold text-gray-900">Checklist de Lançamento</h2>
-                  <p className="text-gray-500 mt-2">Siga estes passos para colocar a plataforma em produção 100%.</p>
-                </div>
-
-                <div className="grid gap-4">
-                  {[
-                    {
-                      icon: <ShieldCheck className="text-green-600" />,
-                      title: "Conformidade LGPD",
-                      desc: "Páginas de Termos e Privacidade implementadas. Consentimento do usuário ativo.",
-                      status: "Pronto",
-                      statusColor: "green"
-                    },
-                    {
-                      icon: <CreditCard className="text-blue-600" />,
-                      title: "Meios de Pagamento (Stripe)",
-                      desc: "Estrutura de API implementada. Configure as chaves no arquivo .env para ativar pagamentos reais.",
-                      status: "Pronto (Estrutura)",
-                      statusColor: "green"
-                    },
-                    {
-                      icon: <Globe className="text-purple-600" />,
-                      title: "Domínio Customizado",
-                      desc: "Apontar DNS para o servidor de produção (ex: app.suaclinica.com.br).",
-                      status: "Pendente",
-                      statusColor: "yellow"
-                    },
-                    {
-                      icon: <MessageSquare className="text-green-500" />,
-                      title: "WhatsApp API Oficial",
-                      desc: "Estrutura de API implementada. Configure WHATSAPP_API_URL no .env para ativar notificações reais.",
-                      status: "Pronto (Estrutura)",
-                      statusColor: "green"
-                    },
-                    {
-                      icon: <Bell className="text-orange-500" />,
-                      title: "Push Notifications",
-                      desc: "Estrutura de API implementada. Configure FIREBASE_SERVER_KEY no .env para ativar alertas reais.",
-                      status: "Pronto (Estrutura)",
-                      statusColor: "green"
-                    }
-                  ].map((item, i) => (
-                    <div key={i} className="bg-white p-6 rounded-3xl border border-gray-100 flex items-start gap-6 hover:border-blue-100 transition-all">
-                      <div className="w-12 h-12 bg-gray-50 rounded-2xl flex items-center justify-center shrink-0">
-                        {item.icon}
-                      </div>
-                      <div className="flex-1">
-                        <div className="flex items-center justify-between mb-1">
-                          <h3 className="font-bold text-gray-900">{item.title}</h3>
-                          <span className={`text-[10px] font-bold px-3 py-1 rounded-full uppercase tracking-widest bg-${item.statusColor}-100 text-${item.statusColor}-700`}>
-                            {item.status}
-                          </span>
-                        </div>
-                        <p className="text-sm text-gray-500 leading-relaxed">{item.desc}</p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="bg-gray-900 p-8 rounded-[2.5rem] text-white mt-12">
-                  <h3 className="text-xl font-bold mb-4">Pronto para o Go-Live?</h3>
-                  <p className="text-gray-400 text-sm mb-8 leading-relaxed">
-                    Após completar os itens pendentes, você pode solicitar a auditoria final de segurança e ativar o tráfego real.
-                  </p>
-                  <button className="w-full bg-blue-600 text-white py-4 rounded-2xl font-bold hover:bg-blue-700 transition-all flex items-center justify-center gap-2">
-                    Solicitar Auditoria de Produção
-                    <ChevronRight size={18} />
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {viewMode === 'audit' && (
-            <div className="space-y-6">
-              <div className="flex items-center justify-between">
-                <h2 className="text-2xl font-bold text-gray-900">Logs de Auditoria (LGPD)</h2>
-                <div className="flex items-center gap-2 text-xs text-gray-400">
-                  <Shield size={14} /> Monitoramento em tempo real ativado
-                </div>
-              </div>
-
-              <div className="bg-white rounded-[2.5rem] border border-gray-100 shadow-xl overflow-hidden">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="bg-gray-50 border-b border-gray-100">
-                        <th className="px-8 py-6 text-[10px] font-bold text-gray-400 uppercase tracking-widest">Data/Hora</th>
-                        <th className="px-8 py-6 text-[10px] font-bold text-gray-400 uppercase tracking-widest">Usuário</th>
-                        <th className="px-8 py-6 text-[10px] font-bold text-gray-400 uppercase tracking-widest">Ação</th>
-                        <th className="px-8 py-6 text-[10px] font-bold text-gray-400 uppercase tracking-widest">Recurso</th>
-                        <th className="px-8 py-6 text-[10px] font-bold text-gray-400 uppercase tracking-widest">Detalhes</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-50">
-                      {auditLogs.map((log) => (
-                        <tr key={log.id} className="hover:bg-gray-50/50 transition-colors">
-                          <td className="px-8 py-6">
-                            <p className="text-sm font-medium text-gray-900">{formatDateTimeBR(log.createdAt)}</p>
-                          </td>
-                          <td className="px-8 py-6">
-                            <div className="flex items-center gap-3">
-                              <div className="w-8 h-8 bg-blue-50 rounded-full flex items-center justify-center text-blue-600">
-                                <User size={14} />
-                              </div>
-                              <div>
-                                <p className="text-sm font-bold text-gray-900">{log.userName}</p>
-                                <p className="text-[10px] text-gray-400 uppercase font-medium">ID: {log.userId.slice(0, 8)}</p>
-                              </div>
-                            </div>
-                          </td>
-                          <td className="px-8 py-6">
-                            <span className={`px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider ${
-                              log.action.includes('CREATE') ? 'bg-green-100 text-green-700' :
-                              log.action.includes('DELETE') ? 'bg-red-100 text-red-700' :
-                              'bg-blue-100 text-blue-700'
-                            }`}>
-                              {log.action}
-                            </span>
-                          </td>
-                          <td className="px-8 py-6">
-                            <p className="text-xs font-medium text-gray-600 uppercase tracking-tight">{log.resourceType}</p>
-                          </td>
-                          <td className="px-8 py-6">
-                            <p className="text-sm text-gray-500">{log.details}</p>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {viewMode === 'billing' && (
-            <div className="space-y-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-2xl font-bold text-gray-900">Faturamento TISS / TUSS</h2>
-                  <p className="text-sm text-gray-500">Gerenciamento de guias e convênios médicos</p>
-                </div>
-                <div className="flex gap-3">
-                  <button className="flex items-center gap-2 bg-white border border-gray-100 px-4 py-2 rounded-xl text-xs font-bold text-gray-600 hover:bg-gray-50 transition-all">
-                    <Download size={14} /> Exportar XML TISS
-                  </button>
-                  <button className="flex items-center gap-2 bg-blue-600 text-white px-4 py-2 rounded-xl text-xs font-bold hover:bg-blue-700 transition-all shadow-lg shadow-blue-100">
-                    <Plus size={14} /> Nova Guia Manual
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-                {[
-                  { label: 'Aguardando Envio', value: appointments.filter(a => a.billing?.status === 'pending').length, color: 'amber' },
-                  { label: 'Enviadas', value: appointments.filter(a => a.billing?.status === 'submitted').length, color: 'blue' },
-                  { label: 'Pagas', value: appointments.filter(a => a.billing?.status === 'paid').length, color: 'green' },
-                  { label: 'Glosadas (Negadas)', value: appointments.filter(a => a.billing?.status === 'denied').length, color: 'red' },
-                ].map((stat, i) => (
-                  <div key={i} className="bg-white p-6 rounded-[2rem] border border-gray-100 shadow-sm">
-                    <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-1">{stat.label}</p>
-                    <p className={`text-2xl font-bold text-${stat.color}-600`}>{stat.value}</p>
-                  </div>
-                ))}
-              </div>
-
-              <div className="bg-white rounded-[2.5rem] border border-gray-100 shadow-xl overflow-hidden">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="bg-gray-50 border-b border-gray-100">
-                        <th className="px-8 py-6 text-[10px] font-bold text-gray-400 uppercase tracking-widest">Guia / Data</th>
-                        <th className="px-8 py-6 text-[10px] font-bold text-gray-400 uppercase tracking-widest">Paciente / Convênio</th>
-                        <th className="px-8 py-6 text-[10px] font-bold text-gray-400 uppercase tracking-widest">Procedimento (TUSS)</th>
-                        <th className="px-8 py-6 text-[10px] font-bold text-gray-400 uppercase tracking-widest">Valor</th>
-                        <th className="px-8 py-6 text-[10px] font-bold text-gray-400 uppercase tracking-widest">Status</th>
-                        <th className="px-8 py-6 text-[10px] font-bold text-gray-400 uppercase tracking-widest">Ações</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-50">
-                      {appointments.filter(a => a.paymentStatus === 'unpaid' || a.billing).map((app) => (
-                        <tr key={app.id} className="hover:bg-gray-50/50 transition-colors">
-                          <td className="px-8 py-6">
-                            <p className="text-sm font-bold text-gray-900">#{app.billing?.guideNumber || app.id.slice(0, 8).toUpperCase()}</p>
-                            <p className="text-[10px] text-gray-400">{app.date}</p>
-                          </td>
-                          <td className="px-8 py-6">
-                            <p className="text-sm font-bold text-gray-900">{app.patientName}</p>
-                            <p className="text-[10px] text-blue-600 font-bold uppercase">{app.billing?.insuranceName || 'Particular / Convênio Pendente'}</p>
-                          </td>
-                          <td className="px-8 py-6">
-                            <p className="text-xs font-medium text-gray-600">{app.billing?.tussCode || '10101012'}</p>
-                            <p className="text-[10px] text-gray-400">Consulta em Consultório</p>
-                          </td>
-                          <td className="px-8 py-6">
-                            <p className="text-sm font-bold text-gray-900">R$ {app.price.toFixed(2)}</p>
-                          </td>
-                          <td className="px-8 py-6">
-                            <span className={`px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider ${
-                              app.billing?.status === 'paid' ? 'bg-green-100 text-green-700' :
-                              app.billing?.status === 'submitted' ? 'bg-blue-100 text-blue-700' :
-                              app.billing?.status === 'denied' ? 'bg-red-100 text-red-700' :
-                              'bg-amber-100 text-amber-700'
-                            }`}>
-                              {app.billing?.status || 'Pendente'}
-                            </span>
-                          </td>
-                          <td className="px-8 py-6">
-                            <button className="p-2 text-gray-400 hover:text-blue-600 transition-colors">
-                              <ExternalLink size={16} />
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
-          )}
+        <div className="p-3 border-t border-gray-800">
+          <button onClick={handleLogout} className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm text-gray-400 hover:bg-gray-800 hover:text-white transition-all">
+            <LogOut size={17} />
+            Sair
+          </button>
         </div>
-
-        {viewMode === 'population_health' && (
-          <PopulationHealthDashboard onBack={() => setViewMode('appointments')} />
-        )}
       </div>
 
-      {isRecordModalOpen && selectedAppointment && (
-        <MedicalRecordModal 
-          appointment={selectedAppointment}
-          onClose={() => setIsRecordModalOpen(false)}
-        />
-      )}
-
-      {isChatOpen && selectedAppointment && (
-        <ChatRoom 
-          appointment={selectedAppointment}
-          currentUserId="admin-id" // In a real app, this would be the doctor's UID
-          currentUserName="Dr. Admin"
-          onClose={() => setIsChatOpen(false)}
-        />
-      )}
-
-      {isActiveCallOpen && selectedAppointment && (
-        <TeleconsultationRoom 
-          appointment={selectedAppointment}
-          currentUserId="admin-id"
-          currentUserName="Administrador"
-          onClose={() => setIsActiveCallOpen(false)}
-        />
-      )}
-
-      {trackingAppointment && (
-        <AppointmentTracking 
-          appointment={trackingAppointment}
-          onClose={() => setTrackingAppointment(null)}
-        />
-      )}
-
-      {isAddingClinic && (
-        <div className="fixed inset-0 z-[110] flex items-center justify-center p-4">
-          <div className="absolute inset-0 bg-black/60 backdrop-blur-md" onClick={() => setIsAddingClinic(false)} />
-          <div className="relative bg-white w-full max-w-md rounded-[3rem] p-8 shadow-2xl">
-            <h2 className="text-2xl font-bold mb-6">Nova Unidade</h2>
-            <div className="space-y-4">
-              <input 
-                type="text" 
-                placeholder="Nome da Unidade"
-                className="w-full p-4 bg-gray-50 border-none rounded-2xl"
-                value={newClinic.name}
-                onChange={e => setNewClinic({...newClinic, name: e.target.value})}
-              />
-              <input 
-                type="text" 
-                placeholder="Endereço"
-                className="w-full p-4 bg-gray-50 border-none rounded-2xl"
-                value={newClinic.address}
-                onChange={e => setNewClinic({...newClinic, address: e.target.value})}
-              />
-              <div className="grid grid-cols-2 gap-4">
-                <input 
-                  type="text" 
-                  placeholder="Cidade"
-                  className="w-full p-4 bg-gray-50 border-none rounded-2xl"
-                  value={newClinic.city}
-                  onChange={e => setNewClinic({...newClinic, city: e.target.value})}
-                />
-                <input 
-                  type="text" 
-                  placeholder="Estado"
-                  className="w-full p-4 bg-gray-50 border-none rounded-2xl"
-                  value={newClinic.state}
-                  onChange={e => setNewClinic({...newClinic, state: e.target.value})}
-                />
-              </div>
-              <input 
-                type="text" 
-                placeholder="Telefone"
-                className="w-full p-4 bg-gray-50 border-none rounded-2xl"
-                value={newClinic.phone}
-                onChange={e => setNewClinic({...newClinic, phone: e.target.value})}
-              />
-              <button 
-                onClick={handleAddClinic}
-                className="w-full bg-blue-600 text-white py-4 rounded-2xl font-bold hover:bg-blue-700 transition-all"
-              >
-                Salvar Unidade
+      {/* Main Content */}
+      <div className="flex-1 overflow-y-auto">
+        {/* Top Bar */}
+        <div className="bg-white border-b border-gray-200 px-6 py-4 flex items-center justify-between sticky top-0 z-10">
+          <div>
+            <h1 className="text-lg font-bold text-gray-900">
+              {MENU_ITEMS.find(m => m.id === viewMode)?.label}
+            </h1>
+            <p className="text-sm text-gray-500">{new Date().toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</p>
+          </div>
+          <div className="flex items-center gap-3">
+            {pendingUsers.length > 0 && (
+              <button onClick={() => setViewMode('approvals')} className="relative p-2 text-gray-600 hover:bg-gray-100 rounded-lg">
+                <Bell size={20} />
+                <span className="absolute -top-1 -right-1 bg-red-500 text-white text-xs rounded-full w-4 h-4 flex items-center justify-center">{pendingUsers.length}</span>
               </button>
-            </div>
+            )}
+            <button onClick={() => onNavigate?.('home')} className="flex items-center gap-2 text-sm text-gray-600 hover:text-[#007e65] transition-colors">
+              <Globe size={16} />
+              Ver site
+            </button>
           </div>
         </div>
-      )}
 
-      <AnimatePresence>
-        {selectedClinicForBranding && (
-          <div className="fixed inset-0 z-[110] flex items-center justify-center p-4">
-            <motion.div 
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setSelectedClinicForBranding(null)}
-              className="absolute inset-0 bg-black/60 backdrop-blur-md"
-            />
-            <motion.div 
-              initial={{ opacity: 0, scale: 0.9, y: 20 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.9, y: 20 }}
-              className="relative bg-white w-full max-w-4xl rounded-[3rem] p-8 shadow-2xl overflow-hidden"
-            >
-              <div className="flex items-center justify-between mb-8">
-                <div>
-                  <h2 className="text-2xl font-bold text-gray-900">Personalização White Label</h2>
-                  <p className="text-sm text-gray-500">Configurando marca para: {selectedClinicForBranding.name}</p>
+        <div className="p-6">
+          {/* DASHBOARD */}
+          {viewMode === 'dashboard' && (
+            <div className="space-y-6">
+              {/* KPI Cards */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                {[
+                  { label: 'Consultas Hoje', value: todayAppts.length, icon: Calendar, color: 'bg-blue-500', change: '+12%' },
+                  { label: 'Receita Total', value: `R$ ${revenue.toLocaleString('pt-BR')}`, icon: DollarSign, color: 'bg-green-500', change: '+8%' },
+                  { label: 'Médicos Ativos', value: doctorCount, icon: Stethoscope, color: 'bg-purple-500', change: '+2' },
+                  { label: 'Pacientes', value: patientCount, icon: Users, color: 'bg-orange-500', change: '+45' },
+                ].map((kpi, i) => (
+                  <motion.div key={i} initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.1 }}
+                    className="bg-white rounded-xl p-5 border border-gray-200 shadow-sm">
+                    <div className="flex items-start justify-between">
+                      <div>
+                        <p className="text-sm text-gray-500 mb-1">{kpi.label}</p>
+                        <p className="text-2xl font-bold text-gray-900">{kpi.value}</p>
+                        <p className="text-xs text-green-600 font-medium mt-1">↑ {kpi.change} este mês</p>
+                      </div>
+                      <div className={cn('w-10 h-10 rounded-xl flex items-center justify-center', kpi.color)}>
+                        <kpi.icon size={20} className="text-white" />
+                      </div>
+                    </div>
+                  </motion.div>
+                ))}
+              </div>
+
+              {/* Today's Appointments */}
+              <div className="bg-white rounded-xl border border-gray-200 shadow-sm">
+                <div className="p-5 border-b border-gray-100 flex items-center justify-between">
+                  <h3 className="font-bold text-gray-900">Consultas de Hoje</h3>
+                  <button onClick={() => setViewMode('appointments')} className="text-sm text-[#007e65] font-medium hover:underline flex items-center gap-1">
+                    Ver todas <ChevronRight size={15} />
+                  </button>
                 </div>
-                <button onClick={() => setSelectedClinicForBranding(null)} className="text-gray-400 hover:text-gray-600">
-                  <X size={24} />
+                {todayAppts.length === 0 ? (
+                  <div className="p-8 text-center text-gray-400">
+                    <Calendar size={40} className="mx-auto mb-3 opacity-30" />
+                    <p>Nenhuma consulta agendada para hoje</p>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-gray-50">
+                    {todayAppts.slice(0, 8).map(appt => (
+                      <div key={appt.id} className="px-5 py-3.5 flex items-center gap-4 hover:bg-gray-50 transition-colors">
+                        <div className="w-10 h-10 bg-[#007e65]/10 rounded-full flex items-center justify-center flex-shrink-0">
+                          <User size={18} className="text-[#007e65]" />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <p className="font-medium text-gray-900 truncate">{appt.patientName}</p>
+                          <p className="text-sm text-gray-500 truncate">{appt.doctorName} · {appt.specialtyName}</p>
+                        </div>
+                        <div className="flex items-center gap-3 flex-shrink-0">
+                          <span className="text-sm font-medium text-gray-700">{appt.time}</span>
+                          <span className={cn('px-2.5 py-1 rounded-full text-xs font-medium border', STATUS_COLORS[appt.status])}>
+                            {STATUS_LABELS[appt.status]}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Quick Stats */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-5">
+                  <h3 className="font-bold text-gray-900 mb-4">Pendentes de Aprovação</h3>
+                  {pendingUsers.length === 0 ? (
+                    <p className="text-gray-400 text-sm">Nenhuma solicitação pendente</p>
+                  ) : (
+                    <div className="space-y-3">
+                      {pendingUsers.slice(0, 3).map(u => (
+                        <div key={u.uid} className="flex items-center gap-3 p-3 bg-yellow-50 rounded-lg border border-yellow-100">
+                          <div className="w-9 h-9 bg-yellow-100 rounded-full flex items-center justify-center">
+                            <User size={16} className="text-yellow-600" />
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <p className="font-medium text-gray-900 text-sm truncate">{u.name}</p>
+                            <p className="text-xs text-gray-500">{u.requestedRole === 'doctor' ? 'Médico' : 'Staff'} · {u.email}</p>
+                          </div>
+                          <div className="flex gap-2">
+                            <button onClick={() => handleApprove(u)} disabled={actionLoading === u.uid}
+                              className="p-1.5 bg-green-100 text-green-600 hover:bg-green-200 rounded-lg transition-colors">
+                              {actionLoading === u.uid ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+                            </button>
+                            <button onClick={() => handleReject(u.uid)} disabled={actionLoading === u.uid}
+                              className="p-1.5 bg-red-100 text-red-600 hover:bg-red-200 rounded-lg transition-colors">
+                              <XCircle size={14} />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                      {pendingUsers.length > 3 && (
+                        <button onClick={() => setViewMode('approvals')} className="text-sm text-[#007e65] hover:underline font-medium">
+                          Ver todas ({pendingUsers.length}) →
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-5">
+                  <h3 className="font-bold text-gray-900 mb-4">Status das Consultas</h3>
+                  <div className="space-y-3">
+                    {Object.entries(STATUS_LABELS).map(([key, label]) => {
+                      const count = appointments.filter(a => a.status === key).length;
+                      const pct = appointments.length ? Math.round(count / appointments.length * 100) : 0;
+                      return (
+                        <div key={key} className="flex items-center gap-3">
+                          <span className={cn('px-2 py-0.5 rounded text-xs font-medium w-28 text-center border', STATUS_COLORS[key])}>{label}</span>
+                          <div className="flex-1 bg-gray-100 rounded-full h-2">
+                            <div className="bg-[#007e65] h-2 rounded-full transition-all" style={{ width: `${pct}%` }} />
+                          </div>
+                          <span className="text-sm font-medium text-gray-700 w-8 text-right">{count}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* APPOINTMENTS */}
+          {viewMode === 'appointments' && (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex-1 relative min-w-48">
+                  <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                  <input value={searchTerm} onChange={e => setSearchTerm(e.target.value)}
+                    placeholder="Buscar por paciente ou médico..."
+                    className="w-full pl-9 pr-4 py-2.5 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#007e65]" />
+                </div>
+                <select value={filter} onChange={e => setFilter(e.target.value)}
+                  className="px-3 py-2.5 border border-gray-200 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#007e65]">
+                  <option value="all">Todos os Status</option>
+                  {Object.entries(STATUS_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                </select>
+              </div>
+
+              <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full">
+                    <thead className="bg-gray-50 border-b border-gray-200">
+                      <tr>
+                        {['Paciente', 'Médico', 'Data/Hora', 'Tipo', 'Status', 'Pagamento', 'Ações'].map(h => (
+                          <th key={h} className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wide">{h}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-50">
+                      {filteredAppointments.length === 0 ? (
+                        <tr><td colSpan={7} className="py-12 text-center text-gray-400">Nenhuma consulta encontrada</td></tr>
+                      ) : filteredAppointments.map(appt => (
+                        <tr key={appt.id} className="hover:bg-gray-50 transition-colors">
+                          <td className="px-4 py-3">
+                            <div className="font-medium text-gray-900 text-sm">{appt.patientName}</div>
+                            <div className="text-xs text-gray-500">{appt.patientEmail}</div>
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="text-sm text-gray-900">{appt.doctorName}</div>
+                            <div className="text-xs text-gray-500">{appt.specialtyName}</div>
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="text-sm text-gray-900">{formatDateBR(appt.date)}</div>
+                            <div className="text-xs text-gray-500">{appt.time}</div>
+                          </td>
+                          <td className="px-4 py-3">
+                            <span className={cn('px-2 py-1 rounded text-xs font-medium', appt.consultationType === 'telemedicina' ? 'bg-blue-50 text-blue-700' : 'bg-gray-50 text-gray-600')}>
+                              {appt.consultationType === 'telemedicina' ? '📹 Telemed.' : '🏥 Presencial'}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3">
+                            <select value={appt.status} onChange={e => handleStatusUpdate(appt.id, e.target.value)}
+                              className={cn('px-2 py-1 rounded text-xs font-medium border cursor-pointer focus:outline-none', STATUS_COLORS[appt.status])}>
+                              {Object.entries(STATUS_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                            </select>
+                          </td>
+                          <td className="px-4 py-3">
+                            <span className={cn('px-2 py-1 rounded text-xs font-medium', appt.paymentStatus === 'paid' ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-600')}>
+                              {appt.paymentStatus === 'paid' ? '✓ Pago' : '✗ Pendente'}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="flex items-center gap-1.5">
+                              <button onClick={() => { setSelectedAppointment(appt); setIsRecordModalOpen(true); }}
+                                className="p-1.5 text-blue-600 hover:bg-blue-50 rounded transition-colors" title="Prontuário">
+                                <FileText size={15} />
+                              </button>
+                              <button onClick={() => { setTrackingAppointment(appt); }}
+                                className="p-1.5 text-purple-600 hover:bg-purple-50 rounded transition-colors" title="Rastrear">
+                                <MapPin size={15} />
+                              </button>
+                              {appt.consultationType === 'telemedicina' && (
+                                <button onClick={() => { setSelectedAppointment(appt); setIsActiveCallOpen(true); }}
+                                  className="p-1.5 text-green-600 hover:bg-green-50 rounded transition-colors" title="Teleconsulta">
+                                  <Video size={15} />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* EXAMS */}
+          {viewMode === 'exams' && (
+            <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+              <div className="p-5 border-b border-gray-100">
+                <h3 className="font-bold text-gray-900">Agendamentos de Exames</h3>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full">
+                  <thead className="bg-gray-50 border-b border-gray-200">
+                    <tr>
+                      {['Paciente', 'Exame', 'Laboratório', 'Data', 'Status', 'Protocolo'].map(h => (
+                        <th key={h} className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase">{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-50">
+                    {examBookings.length === 0 ? (
+                      <tr><td colSpan={6} className="py-12 text-center text-gray-400">Nenhum exame agendado</td></tr>
+                    ) : examBookings.map(exam => (
+                      <tr key={exam.id} className="hover:bg-gray-50">
+                        <td className="px-4 py-3 text-sm font-medium text-gray-900">{exam.patientName}</td>
+                        <td className="px-4 py-3 text-sm text-gray-700">{exam.examType}</td>
+                        <td className="px-4 py-3 text-sm text-gray-500">{exam.labName}</td>
+                        <td className="px-4 py-3 text-sm text-gray-500">{formatDateBR(exam.date)} {exam.time}</td>
+                        <td className="px-4 py-3">
+                          <span className="px-2 py-1 bg-blue-50 text-blue-700 rounded text-xs font-medium">{exam.status}</span>
+                        </td>
+                        <td className="px-4 py-3 text-xs text-gray-500 font-mono">{exam.protocolNumber}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* USERS */}
+          {viewMode === 'users' && (
+            <div className="space-y-4">
+              <div className="relative">
+                <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                <input placeholder="Buscar usuários..." value={searchTerm} onChange={e => setSearchTerm(e.target.value)}
+                  className="w-full pl-9 pr-4 py-2.5 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#007e65]" />
+              </div>
+              <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full">
+                    <thead className="bg-gray-50 border-b border-gray-200">
+                      <tr>
+                        {['Usuário', 'Papel', 'Status', 'Cadastro', 'Ações'].map(h => (
+                          <th key={h} className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase">{h}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-50">
+                      {users.filter(u => !searchTerm || u.name?.toLowerCase().includes(searchTerm.toLowerCase()) || u.email?.toLowerCase().includes(searchTerm.toLowerCase())).map(u => (
+                        <tr key={u.uid} className="hover:bg-gray-50">
+                          <td className="px-4 py-3">
+                            <div className="flex items-center gap-3">
+                              <img src={`https://ui-avatars.com/api/?name=${encodeURIComponent(u.name || 'U')}&background=007e65&color=fff&size=32`}
+                                className="w-8 h-8 rounded-full" alt="" />
+                              <div>
+                                <div className="font-medium text-sm text-gray-900">{u.name}</div>
+                                <div className="text-xs text-gray-500">{u.email}</div>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3">
+                            <span className={cn('px-2 py-1 rounded text-xs font-medium',
+                              u.role === 'admin' ? 'bg-red-100 text-red-700' :
+                              u.role === 'doctor' ? 'bg-blue-100 text-blue-700' :
+                              u.role === 'staff' ? 'bg-purple-100 text-purple-700' :
+                              'bg-gray-100 text-gray-700')}>
+                              {u.role === 'admin' ? 'Admin' : u.role === 'doctor' ? 'Médico' : u.role === 'staff' ? 'Recepção' : 'Paciente'}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3">
+                            <span className={cn('px-2 py-1 rounded text-xs font-medium',
+                              u.status === 'pending_approval' ? 'bg-yellow-100 text-yellow-700' :
+                              u.status === 'rejected' ? 'bg-red-100 text-red-700' :
+                              'bg-green-100 text-green-700')}>
+                              {u.status === 'pending_approval' ? 'Aguardando' : u.status === 'rejected' ? 'Rejeitado' : 'Ativo'}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 text-xs text-gray-500">
+                            {u.createdAt?.toDate ? u.createdAt.toDate().toLocaleDateString('pt-BR') : '—'}
+                          </td>
+                          <td className="px-4 py-3">
+                            <button onClick={() => updateDoc(doc(db, 'users', u.uid), { role: u.role === 'patient' ? 'staff' : 'patient' })}
+                              className="text-xs text-[#007e65] hover:underline">Alterar papel</button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* APPROVALS */}
+          {viewMode === 'approvals' && (
+            <div className="space-y-4">
+              {pendingUsers.length === 0 ? (
+                <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-16 text-center">
+                  <CheckCircle size={48} className="mx-auto mb-4 text-green-400" />
+                  <h3 className="font-bold text-gray-900 mb-2">Tudo em dia!</h3>
+                  <p className="text-gray-500">Não há solicitações pendentes de aprovação.</p>
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center gap-2 p-4 bg-yellow-50 border border-yellow-200 rounded-xl">
+                    <AlertCircle size={18} className="text-yellow-600" />
+                    <p className="text-sm text-yellow-800 font-medium">{pendingUsers.length} solicitação(ões) aguardando sua aprovação</p>
+                  </div>
+                  {pendingUsers.map(u => (
+                    <motion.div key={u.uid} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}
+                      className="bg-white rounded-xl border border-gray-200 shadow-sm p-5">
+                      <div className="flex items-start gap-4">
+                        <img src={`https://ui-avatars.com/api/?name=${encodeURIComponent(u.name || 'U')}&background=007e65&color=fff&size=56`}
+                          className="w-14 h-14 rounded-full" alt="" />
+                        <div className="flex-1">
+                          <div className="flex items-start justify-between">
+                            <div>
+                              <h4 className="font-bold text-gray-900">{u.name}</h4>
+                              <p className="text-sm text-gray-500">{u.email}</p>
+                              <p className="text-sm text-gray-600 mt-1">
+                                Solicitou acesso como <strong>{u.requestedRole === 'doctor' ? 'Médico' : u.requestedRole === 'staff' ? 'Recepcionista' : u.requestedRole}</strong>
+                              </p>
+                            </div>
+                            <span className="px-2 py-1 bg-yellow-100 text-yellow-700 rounded text-xs font-medium">Aguardando</span>
+                          </div>
+                          <div className="flex gap-3 mt-4">
+                            <button onClick={() => handleApprove(u)} disabled={actionLoading === u.uid}
+                              className="flex items-center gap-2 px-4 py-2 bg-green-600 text-white rounded-lg text-sm font-medium hover:bg-green-700 transition-colors disabled:opacity-50">
+                              {actionLoading === u.uid ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />}
+                              Aprovar
+                            </button>
+                            <button onClick={() => handleReject(u.uid)} disabled={actionLoading === u.uid}
+                              className="flex items-center gap-2 px-4 py-2 bg-red-50 text-red-600 border border-red-200 rounded-lg text-sm font-medium hover:bg-red-100 transition-colors">
+                              <XCircle size={15} />
+                              Rejeitar
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </motion.div>
+                  ))}
+                </>
+              )}
+            </div>
+          )}
+
+          {/* CLINICS */}
+          {viewMode === 'clinics' && (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <p className="text-sm text-gray-500">{clinics.length} clínica(s) cadastrada(s)</p>
+                <button onClick={() => setIsAddingClinic(true)}
+                  className="flex items-center gap-2 px-4 py-2 bg-[#007e65] text-white rounded-lg text-sm font-medium hover:bg-[#006354] transition-colors">
+                  <Plus size={16} /> Nova Clínica
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-12">
-                <div className="space-y-6">
-                  <div className="space-y-2">
-                    <label className="text-xs font-bold text-gray-400 uppercase tracking-widest px-1">Nome da Plataforma</label>
-                    <input 
-                      type="text" 
-                      className="w-full p-4 bg-gray-50 border-none rounded-2xl focus:ring-2 focus:ring-blue-500"
-                      value={brandingForm.name}
-                      onChange={e => setBrandingForm({...brandingForm, name: e.target.value})}
-                    />
+              {isAddingClinic && (
+                <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-5">
+                  <h3 className="font-bold text-gray-900 mb-4">Adicionar Clínica</h3>
+                  <div className="grid grid-cols-2 gap-4">
+                    {[
+                      { label: 'Nome', key: 'name', placeholder: 'Clínica Central' },
+                      { label: 'Endereço', key: 'address', placeholder: 'Rua das Flores, 123' },
+                      { label: 'Cidade', key: 'city', placeholder: 'São Paulo' },
+                      { label: 'Telefone', key: 'phone', placeholder: '(11) 99999-9999' },
+                    ].map(field => (
+                      <div key={field.key}>
+                        <label className="text-sm font-medium text-gray-700 mb-1 block">{field.label}</label>
+                        <input value={(newClinic as any)[field.key]} placeholder={field.placeholder}
+                          onChange={e => setNewClinic(prev => ({ ...prev, [field.key]: e.target.value }))}
+                          className="w-full px-3 py-2.5 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#007e65]" />
+                      </div>
+                    ))}
+                    <div>
+                      <label className="text-sm font-medium text-gray-700 mb-1 block">Estado</label>
+                      <select value={newClinic.state} onChange={e => setNewClinic(prev => ({ ...prev, state: e.target.value }))}
+                        className="w-full px-3 py-2.5 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#007e65]">
+                        {['AC','AL','AP','AM','BA','CE','DF','ES','GO','MA','MT','MS','MG','PA','PB','PR','PE','PI','RJ','RN','RS','RO','RR','SC','SP','SE','TO'].map(s => (
+                          <option key={s} value={s}>{s}</option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
-
-                  <div className="space-y-2">
-                    <label className="text-xs font-bold text-gray-400 uppercase tracking-widest px-1">URL do Logotipo</label>
-                    <input 
-                      type="text" 
-                      className="w-full p-4 bg-gray-50 border-none rounded-2xl focus:ring-2 focus:ring-blue-500"
-                      value={brandingForm.logoUrl}
-                      onChange={e => setBrandingForm({...brandingForm, logoUrl: e.target.value})}
-                    />
+                  <div className="flex gap-3 mt-4">
+                    <button onClick={handleAddClinic} className="px-4 py-2 bg-[#007e65] text-white rounded-lg text-sm font-medium hover:bg-[#006354]">
+                      Salvar Clínica
+                    </button>
+                    <button onClick={() => setIsAddingClinic(false)} className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg text-sm font-medium hover:bg-gray-200">
+                      Cancelar
+                    </button>
                   </div>
+                </div>
+              )}
 
-                  <div className="space-y-2">
-                    <label className="text-xs font-bold text-gray-400 uppercase tracking-widest px-1">URL do Favicon</label>
-                    <input 
-                      type="text" 
-                      className="w-full p-4 bg-gray-50 border-none rounded-2xl focus:ring-2 focus:ring-blue-500"
-                      value={brandingForm.faviconUrl}
-                      onChange={e => setBrandingForm({...brandingForm, faviconUrl: e.target.value})}
-                    />
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {clinics.map(clinic => (
+                  <div key={clinic.id} className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+                    <img src={clinic.imageUrl || `https://picsum.photos/seed/${clinic.id}/400/160`} className="w-full h-32 object-cover" alt="" />
+                    <div className="p-4">
+                      <h4 className="font-bold text-gray-900 mb-1">{clinic.name}</h4>
+                      <p className="text-sm text-gray-500 flex items-center gap-1 mb-3"><MapPin size={13} /> {clinic.address}, {clinic.city}</p>
+                      <p className="text-sm text-gray-500 flex items-center gap-1"><Phone size={13} /> {clinic.phone}</p>
+                      <div className="flex gap-2 mt-3">
+                        <button onClick={() => { setSelectedClinicForBranding(clinic); setViewMode('branding'); }}
+                          className="flex-1 py-2 bg-[#007e65]/10 text-[#007e65] rounded-lg text-xs font-medium hover:bg-[#007e65]/20 transition-colors">
+                          <Palette size={13} className="inline mr-1" /> Personalizar
+                        </button>
+                      </div>
+                    </div>
                   </div>
+                ))}
+              </div>
+            </div>
+          )}
 
-                  <div className="space-y-2">
-                    <label className="text-xs font-bold text-gray-400 uppercase tracking-widest px-1">Domínio Personalizado</label>
-                    <input 
-                      type="text" 
-                      placeholder="ex: clinica-x.idmedic.com"
-                      className="w-full p-4 bg-gray-50 border-none rounded-2xl focus:ring-2 focus:ring-blue-500"
-                      value={brandingForm.hostname || ''}
-                      onChange={e => setBrandingForm({...brandingForm, hostname: e.target.value})}
-                    />
+          {/* BRANDING */}
+          {viewMode === 'branding' && (
+            <div className="space-y-5">
+              {!selectedClinicForBranding ? (
+                <div>
+                  <p className="text-gray-600 mb-4">Selecione uma clínica para personalizar:</p>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    {clinics.map(c => (
+                      <button key={c.id} onClick={() => setSelectedClinicForBranding(c)}
+                        className="bg-white rounded-xl border border-gray-200 shadow-sm p-4 text-left hover:border-[#007e65] transition-colors">
+                        <div className="font-bold text-gray-900">{c.name}</div>
+                        <div className="text-sm text-gray-500">{c.city}</div>
+                      </button>
+                    ))}
                   </div>
-
-                  <div className="space-y-4">
-                    <label className="text-xs font-bold text-gray-400 uppercase tracking-widest px-1">Módulos Ativos</label>
-                    <div className="grid grid-cols-2 gap-3">
-                      {['telemedicine', 'exams', 'pharmacy', 'billing'].map(module => (
-                        <button
-                          key={module}
-                          onClick={() => setBrandingForm({
-                            ...brandingForm,
-                            modules: { ...brandingForm.modules, [module]: !brandingForm.modules?.[module] }
-                          })}
-                          className={`p-3 rounded-xl text-xs font-bold border transition-all flex items-center justify-between ${
-                            brandingForm.modules?.[module] 
-                              ? 'bg-blue-50 border-blue-200 text-blue-600' 
-                              : 'bg-gray-50 border-gray-100 text-gray-400'
-                          }`}
-                        >
-                          {module.charAt(0).toUpperCase() + module.slice(1)}
-                          <div className={`w-2 h-2 rounded-full ${brandingForm.modules?.[module] ? 'bg-blue-500' : 'bg-gray-300'}`} />
+                </div>
+              ) : (
+                <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
+                  <div className="flex items-center justify-between mb-6">
+                    <h3 className="font-bold text-gray-900">Personalizar: {selectedClinicForBranding.name}</h3>
+                    <button onClick={() => setSelectedClinicForBranding(null)} className="text-sm text-gray-500 hover:text-gray-700">← Voltar</button>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    {[
+                      { label: 'Nome da Clínica', key: 'name' },
+                      { label: 'URL Logo', key: 'logoUrl', placeholder: 'https://...' },
+                      { label: 'Hostname', key: 'hostname', placeholder: 'minha-clinica.com' },
+                    ].map(f => (
+                      <div key={f.key}>
+                        <label className="text-sm font-medium text-gray-700 block mb-1">{f.label}</label>
+                        <input value={(brandingForm as any)[f.key]} placeholder={f.placeholder}
+                          onChange={e => setBrandingForm(p => ({ ...p, [f.key]: e.target.value }))}
+                          className="w-full px-3 py-2.5 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#007e65]" />
+                      </div>
+                    ))}
+                    <div>
+                      <label className="text-sm font-medium text-gray-700 block mb-1">Cor Primária</label>
+                      <div className="flex gap-2">
+                        <input type="color" value={brandingForm.primaryColor}
+                          onChange={e => setBrandingForm(p => ({ ...p, primaryColor: e.target.value }))}
+                          className="w-12 h-10 rounded border border-gray-200 cursor-pointer" />
+                        <input value={brandingForm.primaryColor}
+                          onChange={e => setBrandingForm(p => ({ ...p, primaryColor: e.target.value }))}
+                          className="flex-1 px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none" />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="text-sm font-medium text-gray-700 block mb-1">Cor Secundária</label>
+                      <div className="flex gap-2">
+                        <input type="color" value={brandingForm.secondaryColor}
+                          onChange={e => setBrandingForm(p => ({ ...p, secondaryColor: e.target.value }))}
+                          className="w-12 h-10 rounded border border-gray-200 cursor-pointer" />
+                        <input value={brandingForm.secondaryColor}
+                          onChange={e => setBrandingForm(p => ({ ...p, secondaryColor: e.target.value }))}
+                          className="flex-1 px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none" />
+                      </div>
+                    </div>
+                  </div>
+                  <div className="mt-6">
+                    <h4 className="font-medium text-gray-900 mb-3">Módulos Ativos</h4>
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                      {[
+                        { key: 'telemedicine', label: 'Telemedicina', icon: Video },
+                        { key: 'exams', label: 'Exames', icon: Microscope },
+                        { key: 'pharmacy', label: 'Farmácia', icon: Package },
+                        { key: 'ai', label: 'IA Assistente', icon: BrainCircuit },
+                      ].map(m => (
+                        <button key={m.key} onClick={() => setBrandingForm(p => ({ ...p, modules: { ...p.modules, [m.key]: !p.modules[m.key] } }))}
+                          className={cn('flex items-center gap-2 p-3 rounded-xl border-2 text-sm font-medium transition-all',
+                            brandingForm.modules[m.key] ? 'border-[#007e65] bg-[#007e65]/5 text-[#007e65]' : 'border-gray-200 text-gray-500')}>
+                          <m.icon size={16} />
+                          {m.label}
+                          {brandingForm.modules[m.key] ? <Unlock size={14} className="ml-auto" /> : <Lock size={14} className="ml-auto" />}
                         </button>
                       ))}
                     </div>
                   </div>
-
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="space-y-2">
-                      <label className="text-xs font-bold text-gray-400 uppercase tracking-widest px-1">Cor Primária</label>
-                      <input 
-                        type="color" 
-                        className="w-full h-12 p-1 bg-gray-50 border-none rounded-xl cursor-pointer"
-                        value={brandingForm.primaryColor}
-                        onChange={e => setBrandingForm({...brandingForm, primaryColor: e.target.value})}
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <label className="text-xs font-bold text-gray-400 uppercase tracking-widest px-1">Cor Secundária</label>
-                      <input 
-                        type="color" 
-                        className="w-full h-12 p-1 bg-gray-50 border-none rounded-xl cursor-pointer"
-                        value={brandingForm.secondaryColor}
-                        onChange={e => setBrandingForm({...brandingForm, secondaryColor: e.target.value})}
-                      />
-                    </div>
+                  <div className="flex gap-3 mt-6">
+                    <button onClick={handleSaveBranding} disabled={isSavingBranding}
+                      className="flex items-center gap-2 px-5 py-2.5 bg-[#007e65] text-white rounded-lg font-medium hover:bg-[#006354] transition-colors disabled:opacity-50">
+                      {isSavingBranding ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
+                      Salvar Personalização
+                    </button>
+                    <button onClick={() => setSelectedClinicForBranding(null)} className="px-5 py-2.5 bg-gray-100 text-gray-700 rounded-lg font-medium hover:bg-gray-200">
+                      Cancelar
+                    </button>
                   </div>
-
-                  <button 
-                    onClick={handleSaveBranding}
-                    disabled={isSavingBranding}
-                    className="w-full bg-blue-600 text-white py-4 rounded-2xl font-bold hover:bg-blue-700 transition-all shadow-lg shadow-blue-100 flex items-center justify-center gap-2"
-                  >
-                    {isSavingBranding ? <Loader2 className="animate-spin" /> : <Save size={20} />}
-                    Salvar Configurações
-                  </button>
                 </div>
+              )}
+            </div>
+          )}
 
-                <div className="bg-gray-50 rounded-[2rem] p-6 border border-gray-100">
-                  <h3 className="text-sm font-bold text-gray-900 mb-4 flex items-center gap-2">
-                    <ImageIcon size={16} className="text-indigo-600" /> Prévia em Tempo Real
-                  </h3>
-                  
-                  <div className="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
-                    <div className="h-10 border-b border-gray-100 flex items-center px-4 justify-between">
-                      <div className="flex items-center gap-2">
-                        <div 
-                          className="w-6 h-6 rounded flex items-center justify-center text-white overflow-hidden"
-                          style={{ backgroundColor: brandingForm.primaryColor }}
-                        >
-                          {brandingForm.logoUrl ? (
-                            <img src={brandingForm.logoUrl} alt="Logo" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
-                          ) : (
-                            <Activity size={12} />
-                          )}
-                        </div>
-                        <span className="text-[10px] font-bold">{brandingForm.name}</span>
-                      </div>
-                      <div className="w-4 h-4 bg-gray-100 rounded-full" />
-                    </div>
-                    <div className="p-4 space-y-3">
-                      <div className="h-12 bg-gray-50 rounded-xl p-3 flex items-center justify-between">
-                        <div className="w-16 h-2 bg-gray-200 rounded-full" />
-                        <div 
-                          className="w-6 h-6 rounded-lg"
-                          style={{ backgroundColor: brandingForm.secondaryColor }}
-                        />
-                      </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        <div className="h-16 bg-gray-50 rounded-xl" />
-                        <div className="h-16 bg-gray-50 rounded-xl" />
-                      </div>
-                    </div>
+          {/* ANALYTICS */}
+          {viewMode === 'analytics' && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                {[
+                  { label: 'Taxa de Ocupação', value: appointments.length ? `${Math.round(appointments.filter(a => a.status === 'completed').length / appointments.length * 100)}%` : '0%', color: 'text-blue-600' },
+                  { label: 'Ticket Médio', value: appointments.length ? `R$ ${Math.round(revenue / appointments.length)}` : 'R$ 0', color: 'text-green-600' },
+                  { label: 'Taxa de Cancelamento', value: appointments.length ? `${Math.round(appointments.filter(a => a.status === 'cancelled').length / appointments.length * 100)}%` : '0%', color: 'text-red-600' },
+                  { label: 'NPS Médio', value: '4.7 ★', color: 'text-yellow-600' },
+                ].map((m, i) => (
+                  <div key={i} className="bg-white rounded-xl border border-gray-200 shadow-sm p-5">
+                    <p className="text-sm text-gray-500 mb-1">{m.label}</p>
+                    <p className={cn('text-2xl font-bold', m.color)}>{m.value}</p>
                   </div>
-                  <p className="text-[10px] text-gray-400 mt-4 text-center">
-                    As cores e o logotipo serão aplicados automaticamente para todos os usuários vinculados a esta unidade.
-                  </p>
+                ))}
+              </div>
+              <PopulationHealthDashboard onBack={() => setViewMode('dashboard')} />
+            </div>
+          )}
+
+          {/* BILLING */}
+          {viewMode === 'billing' && (
+            <div className="space-y-5">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                {[
+                  { label: 'Receita Total', value: `R$ ${revenue.toLocaleString('pt-BR')}`, desc: 'Todas as consultas pagas', color: 'text-green-700', bg: 'bg-green-50' },
+                  { label: 'Pendente', value: `R$ ${appointments.filter(a => a.paymentStatus === 'unpaid').reduce((s, a) => s + a.price, 0).toLocaleString('pt-BR')}`, desc: 'Consultas não pagas', color: 'text-yellow-700', bg: 'bg-yellow-50' },
+                  { label: 'Reembolsos', value: 'R$ 0', desc: 'Este mês', color: 'text-red-700', bg: 'bg-red-50' },
+                ].map((c, i) => (
+                  <div key={i} className={cn('rounded-xl p-5 border', c.bg)}>
+                    <p className="text-sm text-gray-600 mb-1">{c.label}</p>
+                    <p className={cn('text-3xl font-bold mb-1', c.color)}>{c.value}</p>
+                    <p className="text-xs text-gray-500">{c.desc}</p>
+                  </div>
+                ))}
+              </div>
+              <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+                <div className="p-5 border-b border-gray-100">
+                  <h3 className="font-bold text-gray-900">Transações Recentes</h3>
+                </div>
+                <div className="divide-y divide-gray-50">
+                  {appointments.filter(a => a.paymentStatus === 'paid').slice(0, 10).map(a => (
+                    <div key={a.id} className="px-5 py-3.5 flex items-center justify-between">
+                      <div>
+                        <p className="font-medium text-sm text-gray-900">{a.patientName}</p>
+                        <p className="text-xs text-gray-500">{a.doctorName} · {formatDateBR(a.date)}</p>
+                      </div>
+                      <div className="text-right">
+                        <p className="font-bold text-green-700">R$ {a.price?.toLocaleString('pt-BR')}</p>
+                        <p className="text-xs text-gray-400">Consulta</p>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+            </div>
+          )}
+
+          {/* SETTINGS */}
+          {viewMode === 'settings' && (
+            <div className="space-y-5">
+              <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
+                <h3 className="font-bold text-gray-900 mb-4">Configurações da Plataforma</h3>
+                <div className="space-y-4">
+                  {[
+                    { label: 'Notificações por E-mail', desc: 'Receber alertas de novos agendamentos' },
+                    { label: 'Notificações WhatsApp', desc: 'Notificar pacientes via WhatsApp' },
+                    { label: 'Confirmação Automática', desc: 'Confirmar consultas automaticamente após pagamento' },
+                    { label: 'Lembrete 24h', desc: 'Enviar lembrete 24h antes da consulta' },
+                  ].map((s, i) => (
+                    <div key={i} className="flex items-center justify-between py-3 border-b border-gray-50 last:border-0">
+                      <div>
+                        <p className="font-medium text-sm text-gray-900">{s.label}</p>
+                        <p className="text-xs text-gray-500">{s.desc}</p>
+                      </div>
+                      <button className="w-12 h-6 bg-[#007e65] rounded-full relative">
+                        <div className="w-5 h-5 bg-white rounded-full absolute right-0.5 top-0.5 shadow-sm" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
+                <h3 className="font-bold text-gray-900 mb-4">Informações da Conta</h3>
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="text-xs text-gray-500 uppercase tracking-wide block mb-1">Tenant ID</label>
+                    <p className="font-mono text-sm bg-gray-50 border border-gray-200 rounded-lg px-3 py-2 text-gray-700">{tenantId}</p>
+                  </div>
+                  <div>
+                    <label className="text-xs text-gray-500 uppercase tracking-wide block mb-1">Plano Ativo</label>
+                    <p className="text-sm font-medium text-[#007e65] bg-[#007e65]/5 border border-[#007e65]/20 rounded-lg px-3 py-2">Pro · Ativo</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* AUDIT */}
+          {viewMode === 'audit' && (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <p className="text-sm text-gray-500">{auditLogs.length} registro(s) de auditoria</p>
+                <div className="flex items-center gap-2 text-xs text-gray-400">
+                  <Shield size={14} />
+                  Todas as ações são registradas automaticamente
+                </div>
+              </div>
+
+              {auditLogs.length === 0 ? (
+                <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-12 text-center">
+                  <Shield size={40} className="mx-auto mb-3 text-gray-300" />
+                  <p className="text-gray-500 font-medium">Nenhum log de auditoria encontrado</p>
+                  <p className="text-sm text-gray-400 mt-1">Os logs aparecerão conforme ações forem realizadas na plataforma</p>
+                </div>
+              ) : (
+                <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full">
+                      <thead className="bg-gray-50 border-b border-gray-200">
+                        <tr>
+                          {['Data/Hora', 'Usuário', 'Ação', 'Recurso', 'Detalhes'].map(h => (
+                            <th key={h} className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wide">{h}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-50">
+                        {auditLogs.map(log => (
+                          <tr key={log.id} className="hover:bg-gray-50 transition-colors">
+                            <td className="px-4 py-3 text-xs text-gray-500 whitespace-nowrap">
+                              {log.createdAt?.toDate ? log.createdAt.toDate().toLocaleString('pt-BR') : '—'}
+                            </td>
+                            <td className="px-4 py-3">
+                              <div className="flex items-center gap-2">
+                                <img src={`https://ui-avatars.com/api/?name=${encodeURIComponent(log.userName || 'U')}&background=007e65&color=fff&size=28`}
+                                  className="w-7 h-7 rounded-full" alt="" />
+                                <div>
+                                  <p className="text-sm font-medium text-gray-900">{log.userName}</p>
+                                  <p className="text-xs text-gray-400">{log.userId?.slice(0, 8)}...</p>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="px-4 py-3">
+                              <span className={cn('px-2.5 py-1 rounded-full text-xs font-medium',
+                                log.action?.includes('create') || log.action?.includes('add') ? 'bg-green-100 text-green-700' :
+                                log.action?.includes('delete') ? 'bg-red-100 text-red-700' :
+                                log.action?.includes('update') || log.action?.includes('approve') ? 'bg-blue-100 text-blue-700' :
+                                'bg-gray-100 text-gray-700')}>
+                                {log.action}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3 text-sm text-gray-600">
+                              <span className="font-medium">{log.resourceType}</span>
+                              {log.resourceId && <span className="text-xs text-gray-400 ml-1 font-mono">#{log.resourceId.slice(0, 8)}</span>}
+                            </td>
+                            <td className="px-4 py-3 text-sm text-gray-500 max-w-xs truncate">{log.details || '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* Audit stats */}
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                {[
+                  { label: 'Total de Ações', value: auditLogs.length, color: 'text-gray-900' },
+                  { label: 'Hoje', value: auditLogs.filter(l => l.createdAt?.toDate?.()?.toDateString() === new Date().toDateString()).length, color: 'text-blue-600' },
+                  { label: 'Alterações', value: auditLogs.filter(l => l.action?.includes('update')).length, color: 'text-orange-600' },
+                  { label: 'Criações', value: auditLogs.filter(l => l.action?.includes('create') || l.action?.includes('add')).length, color: 'text-green-600' },
+                ].map((s, i) => (
+                  <div key={i} className="bg-white rounded-xl border border-gray-200 shadow-sm p-4">
+                    <p className="text-xs text-gray-500 mb-1">{s.label}</p>
+                    <p className={cn('text-2xl font-bold', s.color)}>{s.value}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Modals */}
+      {isRecordModalOpen && selectedAppointment && (
+        <MedicalRecordModal appointment={selectedAppointment} onClose={() => setIsRecordModalOpen(false)} />
+      )}
+      {isChatOpen && selectedAppointment && (
+        <ChatRoom appointment={selectedAppointment} user={null} userProfile={null} onClose={() => setIsChatOpen(false)} />
+      )}
+      {isActiveCallOpen && selectedAppointment && (
+        <TeleconsultationRoom appointment={selectedAppointment} user={null} onClose={() => setIsActiveCallOpen(false)} />
+      )}
+      {trackingAppointment && (
+        <AppointmentTracking appointment={trackingAppointment} onClose={() => setTrackingAppointment(null)} />
+      )}
     </div>
   );
 }

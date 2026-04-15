@@ -1,807 +1,702 @@
 import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Activity, Heart, Pill, Ruler, Weight, Calendar, Microscope, Download, ExternalLink, ShoppingBag, Tag, Search, MapPin, ChevronRight, AlertCircle, CheckCircle2, Loader2, TrendingUp, Info, Sparkles, ClipboardList, Stethoscope, Video, Clock, MessageSquare, Bot, Hash } from 'lucide-react';
-import { db, doc, updateDoc, onSnapshot, collection, query, where, orderBy, handleFirestoreError, OperationType, arrayUnion } from '../firebase';
-import { MedicationTracker } from './MedicationTracker';
-import { SymptomChecker } from './SymptomChecker';
-import { AppointmentTracking } from './AppointmentTracking';
-import { UserProfile, ExamBooking, MedicationSchedule, MedicalRecord, Prescription, Appointment } from '../types';
-import { formatDateBR } from '../lib/utils';
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, AreaChart, Area } from 'recharts';
+import {
+  Calendar, Clock, User, FileText, Star, Video, Activity, TrendingUp,
+  ChevronRight, Bell, Settings, LogOut, Heart, Pill, FlaskConical,
+  CheckCircle, AlertCircle, X, Plus, MessageSquare, Download, Eye,
+  MapPin, Phone, Edit3, Save, Loader2, Upload, Shield, Stethoscope,
+  ChevronDown, ChevronUp, ArrowRight, DollarSign, RefreshCw, Hash,
+  BarChart3, Weight, Ruler, Droplets, Thermometer, Camera
+} from 'lucide-react';
+import { Appointment, UserProfile, ExamBooking, MedicalRecord } from '../types';
+import { FirebaseUser } from '../firebase';
+import { db, collection, query, where, orderBy, onSnapshot, Timestamp, doc, updateDoc, addDoc } from '../firebase';
+import { formatDateBR, cn } from '../lib/utils';
 
 interface PatientHealthPortalProps {
-  userProfile: UserProfile;
-  onStartCall?: (appointment: Appointment) => void;
-  onStartChat?: (appointment: Appointment) => void;
+  user: any;
+  userProfile: UserProfile | null;
+  appointments: Appointment[];
+  examBookings: ExamBooking[];
+  onBookAppointment: () => void;
+  onPayment: (amount: number, title: string, subtitle: string, onSuccess: () => void) => void;
+  onOpenChat: (appt: Appointment) => void;
+  onOpenCall: (appt: Appointment) => void;
+  onOpenReview: (appt: Appointment) => void;
+  onOpenHistory: () => void;
+  onOpenExamTracking: (booking: ExamBooking) => void;
+  onTrackAppointment: (appt: Appointment) => void;
 }
 
-export function PatientHealthPortal({ userProfile, onStartCall, onStartChat }: PatientHealthPortalProps) {
-  const [activeTab, setActiveTab] = useState<'ehr' | 'results' | 'pharmacy' | 'docs' | 'analytics' | 'treatment' | 'consultations'>('ehr');
-  const [examResults, setExamResults] = useState<ExamBooking[]>([]);
+type PortalTab = 'overview' | 'appointments' | 'exams' | 'health' | 'medications' | 'profile';
+
+const STATUS_LABELS: Record<string, { label: string; color: string }> = {
+  pending: { label: 'Pendente', color: 'bg-yellow-100 text-yellow-700' },
+  confirmed: { label: 'Confirmado', color: 'bg-blue-100 text-blue-700' },
+  arrived: { label: 'Chegou', color: 'bg-purple-100 text-purple-700' },
+  in_progress: { label: 'Em atendimento', color: 'bg-orange-100 text-orange-700' },
+  completed: { label: 'Concluído', color: 'bg-green-100 text-green-700' },
+  cancelled: { label: 'Cancelado', color: 'bg-red-100 text-red-700' },
+  no_show: { label: 'Não compareceu', color: 'bg-gray-100 text-gray-700' },
+};
+
+export function PatientHealthPortal({
+  user, userProfile, appointments, examBookings,
+  onBookAppointment, onPayment, onOpenChat, onOpenCall, onOpenReview,
+  onOpenHistory, onOpenExamTracking, onTrackAppointment
+}: PatientHealthPortalProps) {
+  const [activeTab, setActiveTab] = useState<PortalTab>('overview');
   const [medicalRecords, setMedicalRecords] = useState<MedicalRecord[]>([]);
-  const [prescriptions, setPrescriptions] = useState<Prescription[]>([]);
-  const [appointments, setAppointments] = useState<Appointment[]>([]);
-  const [isEditing, setIsEditing] = useState(false);
-  const [isUploading, setIsUploading] = useState(false);
-  const [isSymptomCheckerOpen, setIsSymptomCheckerOpen] = useState(false);
-  const [suggestedSpecialty, setSuggestedSpecialty] = useState<string | null>(null);
-  const [trackingAppointment, setTrackingAppointment] = useState<Appointment | null>(null);
-  const [documents, setDocuments] = useState<{ id: string, name: string, date: string, type: string }[]>([
-    { id: '1', name: 'Prescrição - Dra. Ana Silva', date: '12/03/2026', type: 'PDF' },
-    { id: '2', name: 'Atestado Médico', date: '05/02/2026', type: 'PDF' }
-  ]);
-  const [formData, setFormData] = useState({
-    bloodType: userProfile.bloodType || '',
-    height: userProfile.height || 0,
-    weight: userProfile.weight || 0,
-    allergies: userProfile.allergies?.join(', ') || '',
-    medications: userProfile.medications?.join(', ') || '',
+  const [isEditingProfile, setIsEditingProfile] = useState(false);
+  const [profileForm, setProfileForm] = useState({
+    phone: userProfile?.phone || '',
+    birthDate: userProfile?.birthDate || '',
+    cpf: userProfile?.cpf || '',
+    bloodType: userProfile?.bloodType || '',
+    height: userProfile?.height || '',
+    weight: userProfile?.weight || '',
+    allergies: userProfile?.allergies?.join(', ') || '',
+    medications: userProfile?.medications?.join(', ') || '',
+    address: userProfile?.address || {},
   });
-
-  const bmi = userProfile.weight && userProfile.height 
-    ? (userProfile.weight / ((userProfile.height / 100) ** 2)).toFixed(1) 
-    : null;
-
-  const getBMICategory = (val: number) => {
-    if (val < 18.5) return { label: 'Abaixo do peso', color: 'text-blue-500' };
-    if (val < 25) return { label: 'Peso normal', color: 'text-green-500' };
-    if (val < 30) return { label: 'Sobrepeso', color: 'text-yellow-500' };
-    return { label: 'Obesidade', color: 'text-red-500' };
-  };
-
-  const bmiInfo = bmi ? getBMICategory(Number(bmi)) : null;
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [newWeight, setNewWeight] = useState('');
+  const [showWeightEntry, setShowWeightEntry] = useState(false);
 
   useEffect(() => {
-    const q = query(
-      collection(db, 'exam_bookings'),
-      where('patientUid', '==', userProfile.uid),
-      where('status', 'in', ['completed', 'results_ready']),
-      orderBy('createdAt', 'desc')
-    );
-
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as ExamBooking));
-      setExamResults(data);
-    }, (error) => handleFirestoreError(error, OperationType.LIST, 'exam_bookings'));
-
-    return () => unsubscribe();
-  }, [userProfile.uid]);
-
-  useEffect(() => {
+    if (!user) return;
     const q = query(
       collection(db, 'medical_records'),
-      where('patientUid', '==', userProfile.uid),
+      where('patientUid', '==', user.uid),
       orderBy('createdAt', 'desc')
     );
+    return onSnapshot(q, snap => setMedicalRecords(snap.docs.map(d => ({ id: d.id, ...d.data() } as MedicalRecord))));
+  }, [user]);
 
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      setMedicalRecords(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as MedicalRecord)));
-    }, (error) => handleFirestoreError(error, OperationType.LIST, 'medical_records'));
+  const upcomingAppts = appointments.filter(a => ['pending', 'confirmed', 'arrived', 'in_progress'].includes(a.status));
+  const pastAppts = appointments.filter(a => ['completed', 'cancelled', 'no_show'].includes(a.status));
+  const pendingReviews = pastAppts.filter(a => a.status === 'completed' && !a.reviewId);
+  const pendingPayments = appointments.filter(a => a.paymentStatus === 'unpaid' && a.status !== 'cancelled');
 
-    return () => unsubscribe();
-  }, [userProfile.uid]);
-
-  useEffect(() => {
-    const q = query(
-      collection(db, 'prescriptions'),
-      where('patientUid', '==', userProfile.uid),
-      orderBy('createdAt', 'desc')
-    );
-
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      setPrescriptions(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Prescription)));
-    }, (error) => handleFirestoreError(error, OperationType.LIST, 'prescriptions'));
-
-    return () => unsubscribe();
-  }, [userProfile.uid]);
-
-  useEffect(() => {
-    const q = query(
-      collection(db, 'appointments'),
-      where('patientUid', '==', userProfile.uid),
-      orderBy('createdAt', 'desc')
-    );
-
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      setAppointments(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Appointment)));
-    }, (error) => handleFirestoreError(error, OperationType.LIST, 'appointments'));
-
-    return () => unsubscribe();
-  }, [userProfile.uid]);
-
-  const handleSaveEHR = async () => {
+  const handleSaveProfile = async () => {
+    if (!user) return;
+    setIsSavingProfile(true);
     try {
-      const updates: any = {
-        bloodType: formData.bloodType,
-        height: Number(formData.height),
-        weight: Number(formData.weight),
-        allergies: formData.allergies.split(',').map(s => s.trim()).filter(s => s !== ''),
-        medications: formData.medications.split(',').map(s => s.trim()).filter(s => s !== ''),
-      };
-
-      // If weight changed, add to history
-      if (formData.weight !== userProfile.weight) {
-        updates.weightHistory = arrayUnion({
-          date: new Date().toLocaleDateString('pt-BR'),
-          value: Number(formData.weight)
-        });
-      }
-
-      await updateDoc(doc(db, 'users', userProfile.uid), updates);
-      setIsEditing(false);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `users/${userProfile.uid}`);
+      await updateDoc(doc(db, 'users', user.uid), {
+        phone: profileForm.phone,
+        birthDate: profileForm.birthDate,
+        cpf: profileForm.cpf,
+        bloodType: profileForm.bloodType,
+        height: Number(profileForm.height) || null,
+        weight: Number(profileForm.weight) || null,
+        allergies: profileForm.allergies.split(',').map(s => s.trim()).filter(Boolean),
+        medications: profileForm.medications.split(',').map(s => s.trim()).filter(Boolean),
+        updatedAt: Timestamp.now()
+      });
+      setIsEditingProfile(false);
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setIsSavingProfile(false);
     }
   };
 
-  const pharmacies = [
-    { name: 'Droga Raia', discount: '20%', category: 'Medicamentos Genéricos', icon: '💊' },
-    { name: 'Pague Menos', discount: '15%', category: 'Higiene e Beleza', icon: '🧴' },
-    { name: 'Drogaria São Paulo', discount: '25%', category: 'Uso Contínuo', icon: '📦' },
-    { name: 'Panvel', discount: '10%', category: 'Vitaminas', icon: '🍎' },
+  const handleAddWeight = async () => {
+    if (!user || !newWeight) return;
+    const weight = Number(newWeight);
+    if (isNaN(weight) || weight <= 0) return;
+    try {
+      const history = [
+        ...(userProfile?.weightHistory || []),
+        { date: new Date().toISOString().split('T')[0], value: weight }
+      ];
+      await updateDoc(doc(db, 'users', user.uid), {
+        weight, weightHistory: history, updatedAt: Timestamp.now()
+      });
+      setNewWeight('');
+      setShowWeightEntry(false);
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const tabs: { id: PortalTab; label: string; icon: any; badge?: number }[] = [
+    { id: 'overview', label: 'Resumo', icon: Activity },
+    { id: 'appointments', label: 'Consultas', icon: Calendar, badge: upcomingAppts.length || undefined },
+    { id: 'exams', label: 'Exames', icon: FlaskConical },
+    { id: 'health', label: 'Saúde', icon: Heart },
+    { id: 'medications', label: 'Medicamentos', icon: Pill },
+    { id: 'profile', label: 'Perfil', icon: User },
   ];
 
+  const bmi = userProfile?.height && userProfile?.weight
+    ? (userProfile.weight / Math.pow(userProfile.height / 100, 2)).toFixed(1)
+    : null;
+
+  const bmiCategory = bmi ? (
+    Number(bmi) < 18.5 ? { label: 'Abaixo do peso', color: 'text-yellow-600' } :
+    Number(bmi) < 25 ? { label: 'Peso normal', color: 'text-green-600' } :
+    Number(bmi) < 30 ? { label: 'Sobrepeso', color: 'text-orange-600' } :
+    { label: 'Obesidade', color: 'text-red-600' }
+  ) : null;
+
   return (
-    <div className="min-h-screen bg-gray-50 pt-24 pb-20">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 mb-12">
-          <div>
-            <h1 className="text-4xl font-extrabold text-gray-900 tracking-tight">Portal de Saúde</h1>
-            <p className="text-gray-500 mt-2">Gerencie seu histórico médico, resultados de exames e benefícios.</p>
+    <div className="min-h-screen bg-gray-50">
+      {/* Header */}
+      <div className="bg-gradient-to-r from-[#007e65] to-[#004d40] text-white py-8 px-4">
+        <div className="max-w-4xl mx-auto">
+          <div className="flex items-center gap-4">
+            <img
+              src={user?.photoURL || `https://ui-avatars.com/api/?name=${encodeURIComponent(userProfile?.name || 'P')}&background=006354&color=fff&size=80`}
+              alt={userProfile?.name}
+              className="w-16 h-16 rounded-full border-2 border-white/30 object-cover"
+            />
+            <div className="flex-1">
+              <h1 className="text-2xl font-bold">Olá, {userProfile?.name?.split(' ')[0]}!</h1>
+              <p className="text-white/80 text-sm">
+                {new Date().toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' })}
+              </p>
+            </div>
+            <div className="flex flex-col items-end gap-2">
+              {pendingReviews.length > 0 && (
+                <div className="flex items-center gap-1.5 bg-yellow-400/20 border border-yellow-400/30 px-3 py-1.5 rounded-full text-sm text-yellow-200">
+                  <Star size={13} />
+                  {pendingReviews.length} avaliação pendente
+                </div>
+              )}
+              {pendingPayments.length > 0 && (
+                <div className="flex items-center gap-1.5 bg-red-400/20 border border-red-400/30 px-3 py-1.5 rounded-full text-sm text-red-200">
+                  <DollarSign size={13} />
+                  {pendingPayments.length} pagamento(s) pendente
+                </div>
+              )}
+            </div>
           </div>
-          
-          <div className="flex flex-col sm:flex-row items-center gap-4">
-            <button 
-              onClick={() => setIsSymptomCheckerOpen(true)}
-              className="flex items-center gap-2 bg-gradient-to-r from-blue-600 to-indigo-600 text-white px-6 py-3 rounded-2xl font-bold hover:shadow-xl hover:scale-105 transition-all shadow-lg shadow-blue-200"
-            >
-              <Bot size={18} />
-              Triagem IA
-            </button>
-            <div className="flex bg-white p-1 rounded-2xl shadow-sm border border-gray-100">
-            <button 
-              onClick={() => setActiveTab('ehr')}
-              className={`px-6 py-2.5 rounded-xl text-sm font-bold transition-all ${activeTab === 'ehr' ? 'bg-blue-600 text-white shadow-lg shadow-blue-100' : 'text-gray-500 hover:text-blue-600'}`}
-            >
-              Minha Saúde
-            </button>
-            <button 
-              onClick={() => setActiveTab('results')}
-              className={`px-6 py-2.5 rounded-xl text-sm font-bold transition-all ${activeTab === 'results' ? 'bg-blue-600 text-white shadow-lg shadow-blue-100' : 'text-gray-500 hover:text-blue-600'}`}
-            >
-              Laudos e Resultados
-            </button>
-            <button 
-              onClick={() => setActiveTab('pharmacy')}
-              className={`px-6 py-2.5 rounded-xl text-sm font-bold transition-all ${activeTab === 'pharmacy' ? 'bg-blue-600 text-white shadow-lg shadow-blue-100' : 'text-gray-500 hover:text-blue-600'}`}
-            >
-              Farmácias
-            </button>
-            <button 
-              onClick={() => setActiveTab('docs')}
-              className={`px-6 py-2.5 rounded-xl text-sm font-bold transition-all ${activeTab === 'docs' ? 'bg-blue-600 text-white shadow-lg shadow-blue-100' : 'text-gray-500 hover:text-blue-600'}`}
-            >
-              Documentos
-            </button>
-            <button 
-              onClick={() => setActiveTab('analytics')}
-              className={`px-6 py-2.5 rounded-xl text-sm font-bold transition-all ${activeTab === 'analytics' ? 'bg-blue-600 text-white shadow-lg shadow-blue-100' : 'text-gray-500 hover:text-blue-600'}`}
-            >
-              Saúde em Gráficos
-            </button>
-            <button 
-              onClick={() => setActiveTab('treatment')}
-              className={`px-6 py-2.5 rounded-xl text-sm font-bold transition-all ${activeTab === 'treatment' ? 'bg-blue-600 text-white shadow-lg shadow-blue-100' : 'text-gray-500 hover:text-blue-600'}`}
-            >
-              Meu Tratamento
-            </button>
-            <button 
-              onClick={() => setActiveTab('consultations')}
-              className={`px-6 py-2.5 rounded-xl text-sm font-bold transition-all ${activeTab === 'consultations' ? 'bg-blue-600 text-white shadow-lg shadow-blue-100' : 'text-gray-500 hover:text-blue-600'}`}
-            >
-              Consultas
-            </button>
+
+          {/* Quick stats */}
+          <div className="grid grid-cols-3 gap-4 mt-6">
+            {[
+              { label: 'Próximas', value: upcomingAppts.length, icon: Calendar },
+              { label: 'Realizadas', value: pastAppts.filter(a => a.status === 'completed').length, icon: CheckCircle },
+              { label: 'Exames', value: examBookings.length, icon: FlaskConical },
+            ].map((s, i) => (
+              <div key={i} className="bg-white/10 backdrop-blur-sm rounded-xl p-3 text-center border border-white/20">
+                <s.icon size={18} className="mx-auto mb-1 text-white/80" />
+                <div className="text-xl font-bold">{s.value}</div>
+                <div className="text-xs text-white/70">{s.label}</div>
+              </div>
+            ))}
           </div>
         </div>
       </div>
 
-        <AnimatePresence mode="wait">
-          {activeTab === 'consultations' && (
-            <motion.div 
-              key="consultations"
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -20 }}
-              className="space-y-8"
-            >
-              {/* Upcoming Appointments */}
-              {appointments.filter(a => ['pending', 'confirmed', 'arrived', 'in_progress'].includes(a.status)).length > 0 && (
-                <div className="space-y-6">
-                  <h2 className="text-2xl font-bold text-gray-900 flex items-center gap-2">
-                    <Video className="text-blue-600" size={24} /> Próximas Consultas
-                  </h2>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                    {appointments.filter(a => ['pending', 'confirmed', 'arrived', 'in_progress'].includes(a.status)).map(apt => (
-                      <div key={apt.id} className="bg-blue-600 p-8 rounded-[2.5rem] text-white shadow-xl shadow-blue-200 relative overflow-hidden group">
-                        <div className="absolute top-0 right-0 w-32 h-32 bg-white/10 rounded-full -translate-y-1/2 translate-x-1/2 group-hover:scale-110 transition-transform" />
-                        <div className="relative z-10">
-                          <div className="flex justify-between items-start mb-6">
-                            <div>
-                              <p className="text-blue-100 text-[10px] font-bold uppercase tracking-widest mb-1">
-                                {apt.status === 'in_progress' ? 'Consulta em Andamento' : 
-                                 apt.status === 'arrived' ? 'Aguardando Chamada' : 
-                                 'Consulta Confirmada'}
-                              </p>
-                              <h3 className="text-2xl font-black">{apt.doctorName}</h3>
-                              <p className="text-blue-100 text-sm">{apt.specialtyName}</p>
-                            </div>
-                            <div className="bg-white/20 p-3 rounded-2xl backdrop-blur-md">
-                              <Video size={24} />
-                            </div>
-                          </div>
-                          
-                          <div className="flex items-center gap-6 mb-8">
-                            <div className="flex items-center gap-2">
-                              <Calendar size={16} className="text-blue-200" />
-                              <span className="text-sm font-bold">{apt.date}</span>
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <Clock size={16} className="text-blue-200" />
-                              <span className="text-sm font-bold">{apt.time}</span>
-                            </div>
-                            {apt.protocolNumber && (
-                              <div className="flex items-center gap-2">
-                                <Hash size={16} className="text-blue-200" />
-                                <span className="text-sm font-bold">{apt.protocolNumber}</span>
-                              </div>
-                            )}
-                          </div>
+      {/* Tabs */}
+      <div className="bg-white border-b border-gray-200 sticky top-0 z-10">
+        <div className="max-w-4xl mx-auto px-4">
+          <div className="flex gap-1 overflow-x-auto scrollbar-hide py-1">
+            {tabs.map(tab => (
+              <button
+                key={tab.id}
+                onClick={() => setActiveTab(tab.id)}
+                className={cn(
+                  'flex items-center gap-2 px-4 py-3 text-sm font-medium whitespace-nowrap transition-colors relative',
+                  activeTab === tab.id
+                    ? 'text-[#007e65] border-b-2 border-[#007e65]'
+                    : 'text-gray-500 hover:text-gray-800'
+                )}
+              >
+                <tab.icon size={16} />
+                {tab.label}
+                {tab.badge && (
+                  <span className="bg-[#007e65] text-white text-xs rounded-full w-4 h-4 flex items-center justify-center">{tab.badge}</span>
+                )}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
 
-                          <div className="flex gap-3">
-                            {apt.status === 'in_progress' || apt.consultationType === 'telemedicina' ? (
-                              <button 
-                                onClick={() => onStartCall?.(apt)}
-                                className="flex-1 bg-white text-blue-600 py-4 rounded-2xl font-bold hover:bg-blue-50 transition-all shadow-lg active:scale-95"
-                              >
-                                Entrar na Sala
-                              </button>
-                            ) : (
-                              <button 
-                                onClick={() => setTrackingAppointment(apt)}
-                                className="flex-1 bg-white text-blue-600 py-4 rounded-2xl font-bold hover:bg-blue-50 transition-all shadow-lg active:scale-95 flex items-center justify-center gap-2"
-                              >
-                                <MapPin size={18} />
-                                Rastrear Chegada
-                              </button>
-                            )}
-                            <button 
-                              onClick={() => onStartChat?.(apt)}
-                              className="p-4 bg-white/20 text-white rounded-2xl hover:bg-white/30 transition-all"
-                            >
-                              <MessageSquare size={24} />
-                            </button>
+      {/* Content */}
+      <div className="max-w-4xl mx-auto px-4 py-6">
+
+        {/* OVERVIEW */}
+        {activeTab === 'overview' && (
+          <div className="space-y-5">
+            {/* Quick Action */}
+            <button onClick={onBookAppointment}
+              className="w-full flex items-center gap-4 bg-gradient-to-r from-[#007e65] to-[#00a080] text-white rounded-2xl p-5 shadow-lg hover:shadow-xl transition-all">
+              <div className="w-12 h-12 bg-white/20 rounded-xl flex items-center justify-center">
+                <Plus size={24} />
+              </div>
+              <div className="text-left">
+                <p className="font-bold text-lg">Agendar Consulta</p>
+                <p className="text-white/80 text-sm">Encontre o médico ideal</p>
+              </div>
+              <ChevronRight size={20} className="ml-auto" />
+            </button>
+
+            {/* Next appointment */}
+            {upcomingAppts.length > 0 && (
+              <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
+                <div className="p-4 border-b border-gray-50 flex items-center justify-between">
+                  <h3 className="font-bold text-gray-900">Próxima Consulta</h3>
+                  <button onClick={() => setActiveTab('appointments')} className="text-sm text-[#007e65] hover:underline">Ver todas →</button>
+                </div>
+                {(() => {
+                  const next = upcomingAppts[0];
+                  const status = STATUS_LABELS[next.status];
+                  return (
+                    <div className="p-4">
+                      <div className="flex items-start gap-4">
+                        <div className="w-12 h-12 bg-[#007e65]/10 rounded-xl flex items-center justify-center">
+                          <Stethoscope size={22} className="text-[#007e65]" />
+                        </div>
+                        <div className="flex-1">
+                          <h4 className="font-bold text-gray-900">{next.doctorName}</h4>
+                          <p className="text-sm text-gray-500">{next.specialtyName}</p>
+                          <div className="flex items-center gap-4 mt-2 text-sm text-gray-600">
+                            <span className="flex items-center gap-1"><Calendar size={13} />{formatDateBR(next.date)}</span>
+                            <span className="flex items-center gap-1"><Clock size={13} />{next.time}</span>
+                            <span className={cn('px-2 py-0.5 rounded-full text-xs font-medium', status.color)}>{status.label}</span>
                           </div>
                         </div>
                       </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-                <div className="lg:col-span-2 space-y-6">
-                  <h2 className="text-2xl font-bold text-gray-900">Histórico de Consultas</h2>
-                  {medicalRecords.length === 0 ? (
-                    <div className="bg-white p-20 rounded-[3rem] border border-dashed border-gray-200 text-center">
-                      <ClipboardList className="mx-auto text-gray-200 mb-6" size={64} />
-                      <h3 className="text-xl font-bold text-gray-900">Nenhuma consulta registrada</h3>
-                      <p className="text-gray-500 mt-2">Suas notas médicas aparecerão aqui após suas consultas.</p>
-                    </div>
-                  ) : (
-                    <div className="space-y-4">
-                      {medicalRecords.map((record) => (
-                        <div key={record.id} className="bg-white p-8 rounded-[2.5rem] border border-gray-100 shadow-xl shadow-gray-200/20">
-                          <div className="flex justify-between items-start mb-6">
-                            <div className="flex items-center gap-4">
-                              <div className="w-12 h-12 bg-blue-50 text-blue-600 rounded-2xl flex items-center justify-center">
-                                <Stethoscope size={24} />
-                              </div>
-                              <div>
-                                <h3 className="font-bold text-gray-900 text-lg">{record.diagnosis || 'Consulta Médica'}</h3>
-                                <p className="text-sm text-gray-500">{record.doctorName}</p>
-                              </div>
-                            </div>
-                            <span className="text-xs font-bold text-gray-400 bg-gray-50 px-4 py-2 rounded-full uppercase tracking-widest">
-                              {record.date}
-                            </span>
-                          </div>
-                          
-                          <div className="space-y-4">
-                            <div>
-                              <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-2">Orientações e Conduta</p>
-                              <p className="text-sm text-gray-700 leading-relaxed bg-gray-50 p-6 rounded-2xl border border-gray-100">
-                                {record.conduct}
-                              </p>
-                            </div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <div className="lg:col-span-1 space-y-6">
-                  <h2 className="text-2xl font-bold text-gray-900">Minhas Receitas</h2>
-                  {prescriptions.length === 0 ? (
-                    <div className="bg-white p-12 rounded-[2.5rem] border border-dashed border-gray-200 text-center">
-                      <Pill className="mx-auto text-gray-200 mb-4" size={48} />
-                      <p className="text-sm text-gray-500">Nenhuma receita digital disponível.</p>
-                    </div>
-                  ) : (
-                    <div className="space-y-4">
-                      {prescriptions.map((p) => (
-                        <div key={p.id} className="bg-white p-6 rounded-[2rem] border border-gray-100 shadow-lg shadow-gray-200/10 group hover:border-blue-200 transition-all">
-                          <div className="flex items-center justify-between mb-4">
-                            <div className="w-10 h-10 bg-blue-600 text-white rounded-xl flex items-center justify-center shadow-lg shadow-blue-100">
-                              <Pill size={20} />
-                            </div>
-                            <button className="p-2 text-gray-400 hover:text-blue-600 transition-colors">
-                              <Download size={18} />
-                            </button>
-                          </div>
-                          <p className="text-xs font-bold text-blue-600 mb-1">{p.date}</p>
-                          <p className="text-sm font-bold text-gray-900 mb-4">Receituário Digital</p>
-                          <div className="space-y-2">
-                            {p.medications.map((med, i) => (
-                              <div key={i} className="text-xs text-gray-600 flex items-center gap-2">
-                                <div className="w-1.5 h-1.5 bg-blue-400 rounded-full" />
-                                {med.name}
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </motion.div>
-          )}
-          {activeTab === 'analytics' && (
-            <motion.div 
-              key="analytics"
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -20 }}
-              className="space-y-8"
-            >
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                {/* BMI Card */}
-                <div className="bg-white p-8 rounded-[2.5rem] border border-gray-100 shadow-xl shadow-gray-200/20">
-                  <h3 className="text-xl font-bold text-gray-900 mb-6 flex items-center gap-2">
-                    <Activity className="text-blue-600" size={20} /> Seu IMC
-                  </h3>
-                  {bmi ? (
-                    <div className="text-center py-4">
-                      <p className="text-5xl font-black text-blue-600 mb-2">{bmi}</p>
-                      <p className={`font-bold ${bmiInfo?.color}`}>{bmiInfo?.label}</p>
-                      <div className="mt-6 flex items-center gap-2 text-[10px] text-gray-400 bg-gray-50 p-3 rounded-xl">
-                        <Info size={14} />
-                        O Índice de Massa Corporal é uma medida internacional usada para calcular se uma pessoa está no peso ideal.
+                      <div className="flex gap-2 mt-4">
+                        {next.consultationType === 'telemedicina' && ['confirmed', 'arrived', 'in_progress'].includes(next.status) && (
+                          <button onClick={() => onOpenCall(next)}
+                            className="flex items-center gap-2 px-4 py-2 bg-[#007e65] text-white rounded-xl text-sm font-medium hover:bg-[#006354]">
+                            <Video size={15} /> Entrar na Consulta
+                          </button>
+                        )}
+                        <button onClick={() => onOpenChat(next)}
+                          className="flex items-center gap-2 px-4 py-2 bg-gray-100 text-gray-700 rounded-xl text-sm font-medium hover:bg-gray-200">
+                          <MessageSquare size={15} /> Chat
+                        </button>
+                        <button onClick={() => onTrackAppointment(next)}
+                          className="flex items-center gap-2 px-4 py-2 bg-gray-100 text-gray-700 rounded-xl text-sm font-medium hover:bg-gray-200">
+                          <MapPin size={15} /> Rastrear
+                        </button>
                       </div>
                     </div>
-                  ) : (
-                    <div className="text-center py-8">
-                      <p className="text-gray-400 italic">Preencha seu peso e altura na aba "Minha Saúde" para calcular seu IMC.</p>
-                    </div>
-                  )}
-                </div>
-
-                {/* Health Score Card */}
-                <div className="bg-white p-8 rounded-[2.5rem] border border-gray-100 shadow-xl shadow-gray-200/20">
-                  <h3 className="text-xl font-bold text-gray-900 mb-6 flex items-center gap-2">
-                    <Heart className="text-red-500" size={20} /> Score de Saúde
-                  </h3>
-                  <div className="text-center py-4">
-                    <div className="relative inline-flex items-center justify-center">
-                      <svg className="w-32 h-32">
-                        <circle className="text-gray-100" strokeWidth="10" stroke="currentColor" fill="transparent" r="50" cx="64" cy="64" />
-                        <circle className="text-blue-600" strokeWidth="10" strokeDasharray={314} strokeDashoffset={314 - (314 * 85) / 100} strokeLinecap="round" stroke="currentColor" fill="transparent" r="50" cx="64" cy="64" />
-                      </svg>
-                      <span className="absolute text-2xl font-black text-gray-900">85%</span>
-                    </div>
-                    <p className="mt-4 font-bold text-gray-700">Excelente!</p>
-                    <p className="text-xs text-gray-400 mt-1">Seu perfil está quase completo.</p>
-                  </div>
-                </div>
-
-                {/* Quick Tips */}
-                <div className="bg-blue-600 p-8 rounded-[2.5rem] text-white shadow-xl shadow-blue-200">
-                  <h3 className="text-xl font-bold mb-4 flex items-center gap-2">
-                    <Sparkles size={20} /> Dica do Dia
-                  </h3>
-                  <p className="text-blue-100 text-sm leading-relaxed">
-                    Beber pelo menos 2 litros de água por dia ajuda a manter o metabolismo ativo e a pele hidratada. Que tal começar agora?
-                  </p>
-                  <button className="mt-6 w-full bg-white/20 hover:bg-white/30 py-3 rounded-xl text-xs font-bold transition-all">
-                    Ver mais dicas
-                  </button>
-                </div>
+                  );
+                })()}
               </div>
+            )}
 
-              {/* Weight Chart */}
-              <div className="bg-white p-8 rounded-[3rem] border border-gray-100 shadow-xl shadow-gray-200/20">
-                <div className="flex items-center justify-between mb-8">
-                  <h3 className="text-xl font-bold text-gray-900 flex items-center gap-2">
-                    <TrendingUp className="text-blue-600" size={20} /> Evolução de Peso
-                  </h3>
-                  <div className="flex gap-2">
-                    <span className="px-3 py-1 bg-blue-50 text-blue-600 rounded-lg text-[10px] font-bold uppercase">Últimos 6 meses</span>
-                  </div>
-                </div>
-                <div className="h-[300px] w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart data={userProfile.weightHistory || [
-                      { date: '01/01', value: 70 },
-                      { date: '01/02', value: 72 },
-                      { date: '01/03', value: 71 },
-                      { date: '01/04', value: 70.5 }
-                    ]}>
-                      <defs>
-                        <linearGradient id="colorWeight" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor="#2563eb" stopOpacity={0.1}/>
-                          <stop offset="95%" stopColor="#2563eb" stopOpacity={0}/>
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f0f0f0" />
-                      <XAxis dataKey="date" axisLine={false} tickLine={false} tick={{fontSize: 10, fill: '#9ca3af'}} />
-                      <YAxis axisLine={false} tickLine={false} tick={{fontSize: 10, fill: '#9ca3af'}} domain={['dataMin - 5', 'dataMax + 5']} />
-                      <Tooltip 
-                        contentStyle={{ borderRadius: '1rem', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)' }}
-                      />
-                      <Area type="monotone" dataKey="value" stroke="#2563eb" strokeWidth={3} fillOpacity={1} fill="url(#colorWeight)" />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                </div>
-              </div>
-            </motion.div>
-          )}
-          {activeTab === 'docs' && (
-            <motion.div 
-              key="docs"
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -20 }}
-              className="space-y-8"
-            >
-              <div className="bg-white p-8 rounded-[3rem] border border-gray-100 shadow-xl shadow-gray-200/20">
-                <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
-                  <div>
-                    <h2 className="text-2xl font-bold text-gray-900">Meus Documentos</h2>
-                    <p className="text-gray-500 text-sm mt-1">Armazene prescrições, atestados e exames externos com segurança.</p>
-                  </div>
-                  <button 
-                    onClick={() => {
-                      setIsUploading(true);
-                      setTimeout(() => {
-                        setDocuments(prev => [{ id: Date.now().toString(), name: 'Novo Documento Upload', date: new Date().toLocaleDateString('pt-BR'), type: 'PDF' }, ...prev]);
-                        setIsUploading(false);
-                      }, 1500);
-                    }}
-                    disabled={isUploading}
-                    className="bg-blue-600 text-white px-8 py-4 rounded-2xl font-bold hover:bg-blue-700 transition-all flex items-center gap-2 shadow-lg shadow-blue-100 disabled:opacity-50"
-                  >
-                    {isUploading ? <Loader2 className="animate-spin" size={20} /> : <Download size={20} className="rotate-180" />}
-                    {isUploading ? 'Enviando...' : 'Fazer Upload'}
-                  </button>
-                </div>
-
-                <div className="mt-12 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {documents.map((doc) => (
-                    <div key={doc.id} className="bg-gray-50 p-6 rounded-[2rem] border border-gray-100 flex items-center justify-between group hover:bg-white hover:border-blue-100 transition-all">
-                      <div className="flex items-center gap-4">
-                        <div className="w-12 h-12 bg-white rounded-xl flex items-center justify-center text-blue-600 shadow-sm">
-                          <Download size={20} />
-                        </div>
-                        <div>
-                          <p className="font-bold text-gray-900 text-sm">{doc.name}</p>
-                          <p className="text-[10px] text-gray-400 font-bold uppercase tracking-widest">{doc.date} • {doc.type}</p>
-                        </div>
+            {/* Pending reviews */}
+            {pendingReviews.length > 0 && (
+              <div className="bg-yellow-50 border border-yellow-200 rounded-2xl p-4">
+                <h3 className="font-bold text-yellow-900 mb-3 flex items-center gap-2">
+                  <Star size={16} className="text-yellow-500" />
+                  Avalie suas consultas recentes
+                </h3>
+                <div className="space-y-2">
+                  {pendingReviews.slice(0, 2).map(appt => (
+                    <div key={appt.id} className="flex items-center gap-3 bg-white rounded-xl p-3">
+                      <div className="flex-1">
+                        <p className="font-medium text-sm text-gray-900">{appt.doctorName}</p>
+                        <p className="text-xs text-gray-500">{formatDateBR(appt.date)}</p>
                       </div>
-                      <button className="p-2 text-gray-400 hover:text-blue-600 transition-colors">
-                        <ExternalLink size={18} />
+                      <button onClick={() => onOpenReview(appt)}
+                        className="px-3 py-1.5 bg-yellow-400 text-yellow-900 rounded-lg text-xs font-bold hover:bg-yellow-500">
+                        Avaliar
                       </button>
                     </div>
                   ))}
                 </div>
               </div>
-            </motion.div>
-          )}
-          {activeTab === 'ehr' && (
-            <motion.div 
-              key="ehr"
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -20 }}
-              className="grid grid-cols-1 lg:grid-cols-3 gap-8"
-            >
-              {/* Vital Stats */}
-              <div className="lg:col-span-1 space-y-6">
-                <div className="bg-white p-8 rounded-[2.5rem] border border-gray-100 shadow-xl shadow-gray-200/20">
-                  <div className="flex items-center justify-between mb-8">
-                    <h2 className="text-xl font-bold text-gray-900">Dados Vitais</h2>
-                    <button 
-                      onClick={() => isEditing ? handleSaveEHR() : setIsEditing(true)}
-                      className="text-sm font-bold text-blue-600 hover:text-blue-700"
-                    >
-                      {isEditing ? 'Salvar' : 'Editar'}
-                    </button>
-                  </div>
+            )}
 
-                  <div className="space-y-6">
-                    <div className="flex items-center gap-4 p-4 bg-red-50 rounded-2xl">
-                      <div className="w-12 h-12 bg-white rounded-xl flex items-center justify-center text-red-600 shadow-sm">
-                        <Heart size={24} />
-                      </div>
-                      <div>
-                        <p className="text-[10px] font-bold text-red-400 uppercase tracking-widest">Tipo Sanguíneo</p>
-                        {isEditing ? (
-                          <input 
-                            className="bg-transparent border-none focus:ring-0 font-bold text-red-700 p-0 w-20"
-                            value={formData.bloodType}
-                            onChange={(e) => setFormData({ ...formData, bloodType: e.target.value })}
-                          />
-                        ) : (
-                          <p className="font-bold text-red-700 text-lg">{userProfile.bloodType || 'Não informado'}</p>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-4">
-                      <div className="p-4 bg-blue-50 rounded-2xl">
-                        <div className="w-10 h-10 bg-white rounded-xl flex items-center justify-center text-blue-600 shadow-sm mb-3">
-                          <Ruler size={20} />
-                        </div>
-                        <p className="text-[10px] font-bold text-blue-400 uppercase tracking-widest">Altura</p>
-                        {isEditing ? (
-                          <input 
-                            type="number"
-                            className="bg-transparent border-none focus:ring-0 font-bold text-blue-700 p-0 w-full"
-                            value={formData.height}
-                            onChange={(e) => setFormData({ ...formData, height: Number(e.target.value) })}
-                          />
-                        ) : (
-                          <p className="font-bold text-blue-700 text-lg">{userProfile.height ? `${userProfile.height} cm` : '--'}</p>
-                        )}
-                      </div>
-                      <div className="p-4 bg-indigo-50 rounded-2xl">
-                        <div className="w-10 h-10 bg-white rounded-xl flex items-center justify-center text-indigo-600 shadow-sm mb-3">
-                          <Weight size={20} />
-                        </div>
-                        <p className="text-[10px] font-bold text-indigo-400 uppercase tracking-widest">Peso</p>
-                        {isEditing ? (
-                          <input 
-                            type="number"
-                            className="bg-transparent border-none focus:ring-0 font-bold text-indigo-700 p-0 w-full"
-                            value={formData.weight}
-                            onChange={(e) => setFormData({ ...formData, weight: Number(e.target.value) })}
-                          />
-                        ) : (
-                          <p className="font-bold text-indigo-700 text-lg">{userProfile.weight ? `${userProfile.weight} kg` : '--'}</p>
-                        )}
-                      </div>
-                    </div>
-                  </div>
+            {/* Health summary */}
+            {(userProfile?.bloodType || userProfile?.allergies?.length || bmi) && (
+              <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-4">
+                <div className="flex items-center justify-between mb-3">
+                  <h3 className="font-bold text-gray-900">Minha Saúde</h3>
+                  <button onClick={() => setActiveTab('health')} className="text-sm text-[#007e65] hover:underline">Ver detalhes →</button>
                 </div>
-
-                <div className="bg-blue-600 p-8 rounded-[2.5rem] text-white shadow-xl shadow-blue-200">
-                  <Activity className="mb-4 opacity-50" size={32} />
-                  <h3 className="text-xl font-bold mb-2">Saúde em Dia</h3>
-                  <p className="text-blue-100 text-sm leading-relaxed">
-                    Mantenha seus dados atualizados para que nossos médicos possam oferecer o melhor atendimento possível em casos de emergência ou teleconsulta.
-                  </p>
-                </div>
-              </div>
-
-              {/* Allergies & Medications */}
-              <div className="lg:col-span-2 space-y-8">
-                <div className="bg-white p-8 rounded-[2.5rem] border border-gray-100 shadow-xl shadow-gray-200/20">
-                  <div className="flex items-center gap-3 mb-8">
-                    <div className="w-10 h-10 bg-orange-100 text-orange-600 rounded-xl flex items-center justify-center">
-                      <AlertCircle size={24} />
-                    </div>
-                    <h2 className="text-xl font-bold text-gray-900">Alergias e Restrições</h2>
-                  </div>
-
-                  {isEditing ? (
-                    <textarea 
-                      className="w-full p-4 bg-gray-50 border-none focus:ring-2 focus:ring-orange-500 rounded-2xl text-sm min-h-[100px]"
-                      placeholder="Ex: Penicilina, Glúten, Lactose (separados por vírgula)..."
-                      value={formData.allergies}
-                      onChange={(e) => setFormData({ ...formData, allergies: e.target.value })}
-                    />
-                  ) : (
-                    <div className="flex flex-wrap gap-2">
-                      {userProfile.allergies && userProfile.allergies.length > 0 ? (
-                        userProfile.allergies.map(allergy => (
-                          <span key={allergy} className="px-4 py-2 bg-orange-50 text-orange-700 rounded-xl text-sm font-bold border border-orange-100">
-                            {allergy}
-                          </span>
-                        ))
-                      ) : (
-                        <p className="text-gray-400 italic text-sm">Nenhuma alergia cadastrada.</p>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                <div className="bg-white p-8 rounded-[2.5rem] border border-gray-100 shadow-xl shadow-gray-200/20">
-                  <div className="flex items-center gap-3 mb-8">
-                    <div className="w-10 h-10 bg-green-100 text-green-600 rounded-xl flex items-center justify-center">
-                      <Pill size={24} />
-                    </div>
-                    <h2 className="text-xl font-bold text-gray-900">Medicamentos de Uso Contínuo</h2>
-                  </div>
-
-                  {isEditing ? (
-                    <textarea 
-                      className="w-full p-4 bg-gray-50 border-none focus:ring-2 focus:ring-green-500 rounded-2xl text-sm min-h-[100px]"
-                      placeholder="Ex: Losartana, Metformina (separados por vírgula)..."
-                      value={formData.medications}
-                      onChange={(e) => setFormData({ ...formData, medications: e.target.value })}
-                    />
-                  ) : (
-                    <div className="flex flex-wrap gap-2">
-                      {userProfile.medications && userProfile.medications.length > 0 ? (
-                        userProfile.medications.map(med => (
-                          <span key={med} className="px-4 py-2 bg-green-50 text-green-700 rounded-xl text-sm font-bold border border-green-100">
-                            {med}
-                          </span>
-                        ))
-                      ) : (
-                        <p className="text-gray-400 italic text-sm">Nenhum medicamento cadastrado.</p>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </motion.div>
-          )}
-
-          {activeTab === 'results' && (
-            <motion.div 
-              key="results"
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -20 }}
-              className="space-y-6"
-            >
-              {examResults.length === 0 ? (
-                <div className="bg-white p-20 rounded-[3rem] border border-dashed border-gray-200 text-center">
-                  <Microscope className="mx-auto text-gray-200 mb-6" size={64} />
-                  <h3 className="text-xl font-bold text-gray-900">Nenhum laudo disponível</h3>
-                  <p className="text-gray-500 mt-2">Assim que seus exames forem concluídos, os laudos aparecerão aqui.</p>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {examResults.map((result) => (
-                    <motion.div 
-                      key={result.id}
-                      whileHover={{ y: -5 }}
-                      className="bg-white p-6 rounded-[2.5rem] border border-gray-100 shadow-xl shadow-gray-200/20 group"
-                    >
-                      <div className="flex justify-between items-start mb-6">
-                        <div className="w-12 h-12 bg-blue-50 text-blue-600 rounded-2xl flex items-center justify-center group-hover:bg-blue-600 group-hover:text-white transition-all">
-                          <Microscope size={24} />
-                        </div>
-                        <span className="text-[10px] font-bold px-3 py-1 bg-green-100 text-green-700 rounded-full uppercase tracking-widest">
-                          Disponível
-                        </span>
+                <div className="grid grid-cols-3 gap-3">
+                  {[
+                    { label: 'Tipo Sanguíneo', value: userProfile?.bloodType || '—', icon: Droplets, color: 'text-red-500 bg-red-50' },
+                    { label: 'IMC', value: bmi ? `${bmi}` : '—', icon: BarChart3, color: 'text-blue-500 bg-blue-50', sub: bmiCategory?.label },
+                    { label: 'Peso', value: userProfile?.weight ? `${userProfile.weight} kg` : '—', icon: Weight, color: 'text-green-500 bg-green-50' },
+                  ].map((item, i) => (
+                    <div key={i} className="text-center p-3 bg-gray-50 rounded-xl">
+                      <div className={cn('w-8 h-8 rounded-lg flex items-center justify-center mx-auto mb-2', item.color.split(' ')[1])}>
+                        <item.icon size={16} className={item.color.split(' ')[0]} />
                       </div>
-                      
-                      <h3 className="font-bold text-gray-900 text-lg mb-1">{result.examType}</h3>
-                      <p className="text-sm text-gray-500 mb-6">{result.labName}</p>
-                      
-                      <div className="flex items-center justify-between pt-6 border-t border-gray-50">
-                        <div className="flex items-center gap-2 text-xs text-gray-400">
-                          <Calendar size={14} />
-                          {formatDateBR(result.date)}
-                        </div>
-                        <button className="flex items-center gap-2 text-blue-600 font-bold text-sm hover:underline">
-                          <Download size={16} /> Laudo PDF
-                        </button>
-                      </div>
-                    </motion.div>
+                      <p className="font-bold text-gray-900">{item.value}</p>
+                      <p className="text-xs text-gray-500">{item.sub || item.label}</p>
+                    </div>
                   ))}
                 </div>
-              )}
-            </motion.div>
-          )}
+              </div>
+            )}
+          </div>
+        )}
 
-          {activeTab === 'pharmacy' && (
-            <motion.div 
-              key="pharmacy"
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -20 }}
-              className="space-y-8"
-            >
-              <div className="bg-indigo-600 p-12 rounded-[3rem] text-white relative overflow-hidden shadow-2xl shadow-indigo-200">
-                <div className="relative z-10 max-w-2xl">
-                  <h2 className="text-3xl font-extrabold mb-4">Benefícios em Farmácias</h2>
-                  <p className="text-indigo-100 text-lg mb-8">
-                    Como usuário IDMedic, você tem descontos exclusivos em medicamentos e produtos de saúde nas maiores redes do Brasil.
-                  </p>
-                  <div className="flex items-center gap-4">
-                    <div className="bg-white/20 backdrop-blur-md px-6 py-3 rounded-2xl border border-white/30">
-                      <p className="text-[10px] uppercase font-bold tracking-widest opacity-70">Seu Código de Desconto</p>
-                      <p className="text-2xl font-black tracking-tighter">HEALTH2026</p>
+        {/* APPOINTMENTS */}
+        {activeTab === 'appointments' && (
+          <div className="space-y-4">
+            <div className="flex gap-3">
+              <button onClick={onBookAppointment}
+                className="flex items-center gap-2 px-4 py-2.5 bg-[#007e65] text-white rounded-xl text-sm font-medium hover:bg-[#006354]">
+                <Plus size={16} /> Nova Consulta
+              </button>
+            </div>
+
+            {upcomingAppts.length > 0 && (
+              <div>
+                <h3 className="font-bold text-gray-900 mb-3">Próximas Consultas</h3>
+                <div className="space-y-3">
+                  {upcomingAppts.map(appt => {
+                    const status = STATUS_LABELS[appt.status];
+                    return (
+                      <motion.div key={appt.id} initial={{ opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }}
+                        className="bg-white rounded-2xl border border-gray-200 shadow-sm p-4">
+                        <div className="flex items-start gap-4">
+                          <div className="w-12 h-12 bg-[#007e65]/10 rounded-xl flex items-center justify-center flex-shrink-0">
+                            <Stethoscope size={22} className="text-[#007e65]" />
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <h4 className="font-bold text-gray-900">{appt.doctorName}</h4>
+                                <p className="text-sm text-gray-500">{appt.specialtyName}</p>
+                              </div>
+                              <span className={cn('px-2 py-1 rounded-full text-xs font-medium flex-shrink-0', status.color)}>{status.label}</span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-3 mt-2 text-sm text-gray-500">
+                              <span className="flex items-center gap-1"><Calendar size={13} />{formatDateBR(appt.date)}</span>
+                              <span className="flex items-center gap-1"><Clock size={13} />{appt.time}</span>
+                              <span className="flex items-center gap-1">
+                                {appt.consultationType === 'telemedicina' ? <><Video size={13} className="text-blue-500" />Telemedicina</> : <><MapPin size={13} />Presencial</>}
+                              </span>
+                            </div>
+                            {appt.protocolNumber && (
+                              <p className="text-xs text-gray-400 mt-1 font-mono">Protocolo: {appt.protocolNumber}</p>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap gap-2 mt-3 pt-3 border-t border-gray-50">
+                          {appt.consultationType === 'telemedicina' && ['confirmed', 'arrived', 'in_progress'].includes(appt.status) && (
+                            <button onClick={() => onOpenCall(appt)}
+                              className="flex items-center gap-1.5 px-3 py-2 bg-[#007e65] text-white rounded-xl text-xs font-medium hover:bg-[#006354]">
+                              <Video size={13} /> Entrar
+                            </button>
+                          )}
+                          <button onClick={() => onOpenChat(appt)}
+                            className="flex items-center gap-1.5 px-3 py-2 bg-gray-100 text-gray-600 rounded-xl text-xs font-medium hover:bg-gray-200">
+                            <MessageSquare size={13} /> Chat
+                          </button>
+                          <button onClick={() => onTrackAppointment(appt)}
+                            className="flex items-center gap-1.5 px-3 py-2 bg-gray-100 text-gray-600 rounded-xl text-xs font-medium hover:bg-gray-200">
+                            <MapPin size={13} /> Rastrear
+                          </button>
+                          {appt.paymentStatus === 'unpaid' && (
+                            <button onClick={() => onPayment(appt.price, 'Pagamento de Consulta', appt.doctorName, () => {})}
+                              className="flex items-center gap-1.5 px-3 py-2 bg-orange-50 text-orange-600 rounded-xl text-xs font-medium hover:bg-orange-100 border border-orange-200">
+                              <DollarSign size={13} /> Pagar R$ {appt.price}
+                            </button>
+                          )}
+                        </div>
+                      </motion.div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {pastAppts.length > 0 && (
+              <div>
+                <h3 className="font-bold text-gray-900 mb-3">Histórico</h3>
+                <div className="space-y-3">
+                  {pastAppts.map(appt => {
+                    const status = STATUS_LABELS[appt.status];
+                    return (
+                      <div key={appt.id} className="bg-white rounded-2xl border border-gray-200 p-4">
+                        <div className="flex items-center gap-3">
+                          <div className="w-10 h-10 bg-gray-100 rounded-xl flex items-center justify-center">
+                            <Stethoscope size={18} className="text-gray-500" />
+                          </div>
+                          <div className="flex-1">
+                            <p className="font-medium text-gray-900">{appt.doctorName}</p>
+                            <div className="flex items-center gap-3 text-sm text-gray-500 mt-0.5">
+                              <span>{formatDateBR(appt.date)}</span>
+                              <span className={cn('px-2 py-0.5 rounded-full text-xs font-medium', status.color)}>{status.label}</span>
+                            </div>
+                          </div>
+                          {appt.status === 'completed' && !appt.reviewId && (
+                            <button onClick={() => onOpenReview(appt)}
+                              className="flex items-center gap-1.5 px-3 py-2 bg-yellow-50 text-yellow-700 border border-yellow-200 rounded-xl text-xs font-medium hover:bg-yellow-100">
+                              <Star size={13} /> Avaliar
+                            </button>
+                          )}
+                        </div>
+                        {appt.prescriptions && appt.prescriptions.length > 0 && (
+                          <div className="mt-3 pt-3 border-t border-gray-50">
+                            <p className="text-xs font-medium text-gray-500 mb-1">Prescrições:</p>
+                            <div className="flex flex-wrap gap-1">
+                              {appt.prescriptions.map((p, i) => (
+                                <span key={i} className="text-xs bg-blue-50 text-blue-700 px-2 py-1 rounded-lg">{p}</span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {appointments.length === 0 && (
+              <div className="text-center py-16">
+                <Calendar size={48} className="mx-auto mb-4 text-gray-300" />
+                <h3 className="font-bold text-gray-900 mb-2">Sem consultas ainda</h3>
+                <p className="text-gray-500 mb-4">Agende sua primeira consulta com um de nossos médicos</p>
+                <button onClick={onBookAppointment} className="px-6 py-3 bg-[#007e65] text-white rounded-xl font-medium hover:bg-[#006354]">
+                  Agendar Agora
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* EXAMS */}
+        {activeTab === 'exams' && (
+          <div className="space-y-4">
+            {examBookings.length === 0 ? (
+              <div className="text-center py-16">
+                <FlaskConical size={48} className="mx-auto mb-4 text-gray-300" />
+                <h3 className="font-bold text-gray-900 mb-2">Sem exames agendados</h3>
+                <p className="text-gray-500">Seus exames aparecerão aqui quando agendados</p>
+              </div>
+            ) : (
+              examBookings.map(exam => (
+                <div key={exam.id} className="bg-white rounded-2xl border border-gray-200 shadow-sm p-4">
+                  <div className="flex items-start gap-4">
+                    <div className="w-12 h-12 bg-blue-50 rounded-xl flex items-center justify-center">
+                      <FlaskConical size={22} className="text-blue-600" />
                     </div>
-                    <button className="bg-white text-indigo-600 px-8 py-4 rounded-2xl font-bold hover:bg-indigo-50 transition-all flex items-center gap-2">
-                      <ShoppingBag size={20} /> Ver Lojas Próximas
-                    </button>
+                    <div className="flex-1">
+                      <div className="flex items-start justify-between">
+                        <div>
+                          <h4 className="font-bold text-gray-900">{exam.examType}</h4>
+                          <p className="text-sm text-gray-500">{exam.labName}</p>
+                        </div>
+                        <span className="px-2 py-1 bg-blue-50 text-blue-700 rounded-full text-xs font-medium">{exam.status}</span>
+                      </div>
+                      <div className="flex items-center gap-3 mt-2 text-sm text-gray-500">
+                        <span><Calendar size={13} className="inline mr-1" />{formatDateBR(exam.date)}</span>
+                        <span><Clock size={13} className="inline mr-1" />{exam.time}</span>
+                        <span className="font-mono text-xs"># {exam.protocolNumber}</span>
+                      </div>
+                      <div className="flex gap-2 mt-3">
+                        <button onClick={() => onOpenExamTracking(exam)}
+                          className="flex items-center gap-1.5 px-3 py-2 bg-blue-50 text-blue-700 rounded-xl text-xs font-medium hover:bg-blue-100">
+                          <MapPin size={13} /> Acompanhar
+                        </button>
+                        {exam.resultUrl && (
+                          <a href={exam.resultUrl} target="_blank" rel="noopener noreferrer"
+                            className="flex items-center gap-1.5 px-3 py-2 bg-green-50 text-green-700 rounded-xl text-xs font-medium hover:bg-green-100">
+                            <Download size={13} /> Ver Resultado
+                          </a>
+                        )}
+                      </div>
+                    </div>
                   </div>
                 </div>
-                <Tag className="absolute -right-8 -bottom-8 text-white/10 w-64 h-64 rotate-12" />
-              </div>
+              ))
+            )}
+          </div>
+        )}
 
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-                {pharmacies.map((pharmacy) => (
-                  <div key={pharmacy.name} className="bg-white p-8 rounded-[2.5rem] border border-gray-100 shadow-xl shadow-gray-200/20 hover:border-indigo-100 transition-all">
-                    <div className="text-4xl mb-6">{pharmacy.icon}</div>
-                    <h3 className="font-bold text-gray-900 text-xl mb-1">{pharmacy.name}</h3>
-                    <p className="text-xs text-gray-400 font-medium mb-6">{pharmacy.category}</p>
-                    
-                    <div className="flex items-center justify-between pt-6 border-t border-gray-50">
-                      <div className="flex flex-col">
-                        <span className="text-[10px] font-bold text-indigo-400 uppercase tracking-widest">Desconto de até</span>
-                        <span className="text-2xl font-black text-indigo-600">{pharmacy.discount}</span>
-                      </div>
-                      <ChevronRight className="text-gray-300" size={24} />
-                    </div>
+        {/* HEALTH */}
+        {activeTab === 'health' && (
+          <div className="space-y-5">
+            {/* Health vitals */}
+            <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-5">
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="font-bold text-gray-900">Informações de Saúde</h3>
+                <button onClick={() => setIsEditingProfile(true)} className="text-sm text-[#007e65] hover:underline flex items-center gap-1">
+                  <Edit3 size={14} /> Editar
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                {[
+                  { label: 'Tipo Sanguíneo', value: userProfile?.bloodType || 'Não informado', icon: Droplets, color: 'bg-red-50 text-red-500' },
+                  { label: 'Peso', value: userProfile?.weight ? `${userProfile.weight} kg` : 'Não informado', icon: '⚖️', color: 'bg-blue-50' },
+                  { label: 'Altura', value: userProfile?.height ? `${userProfile.height} cm` : 'Não informado', icon: Ruler, color: 'bg-green-50 text-green-500' },
+                  { label: 'IMC', value: bmi ? `${bmi} · ${bmiCategory?.label}` : 'Não calculado', icon: BarChart3, color: 'bg-purple-50 text-purple-500' },
+                ].map((item, i) => (
+                  <div key={i} className="p-4 bg-gray-50 rounded-xl">
+                    <p className="text-xs text-gray-500 mb-1">{item.label}</p>
+                    <p className="font-bold text-gray-900">{item.value}</p>
                   </div>
                 ))}
               </div>
-            </motion.div>
-          )}
-          {activeTab === 'treatment' && (
-            <motion.div 
-              key="treatment"
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -20 }}
-              className="space-y-8"
-            >
-              <div className="bg-white p-8 rounded-[3rem] border border-gray-100 shadow-xl shadow-gray-200/20">
-                <div className="flex items-center justify-between mb-8">
-                  <div>
-                    <h2 className="text-2xl font-bold text-gray-900">Meu Tratamento</h2>
-                    <p className="text-gray-500 text-sm mt-1">Acompanhe seus medicamentos e horários prescritos.</p>
-                  </div>
-                </div>
-                <MedicationTracker patientUid={userProfile.uid} />
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
-      {isSymptomCheckerOpen && (
-        <SymptomChecker 
-          onClose={() => setIsSymptomCheckerOpen(false)}
-          onSuggestSpecialty={(spec) => {
-            setSuggestedSpecialty(spec);
-            setIsSymptomCheckerOpen(false);
-            // In a real app, this could scroll to a booking section or filter doctors
-          }}
-        />
-      )}
+            </div>
 
-      {trackingAppointment && (
-        <AppointmentTracking 
-          appointment={trackingAppointment}
-          onClose={() => setTrackingAppointment(null)}
-        />
-      )}
+            {/* Allergies */}
+            <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-5">
+              <h3 className="font-bold text-gray-900 mb-3 flex items-center gap-2">
+                <AlertCircle size={16} className="text-orange-500" />
+                Alergias
+              </h3>
+              {userProfile?.allergies?.length ? (
+                <div className="flex flex-wrap gap-2">
+                  {userProfile.allergies.map((a, i) => (
+                    <span key={i} className="px-3 py-1.5 bg-orange-50 text-orange-700 border border-orange-200 rounded-full text-sm font-medium">{a}</span>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-gray-400 text-sm">Nenhuma alergia registrada</p>
+              )}
+            </div>
+
+            {/* Current Medications */}
+            <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-5">
+              <h3 className="font-bold text-gray-900 mb-3 flex items-center gap-2">
+                <Pill size={16} className="text-blue-500" />
+                Medicamentos em Uso
+              </h3>
+              {userProfile?.medications?.length ? (
+                <div className="space-y-2">
+                  {userProfile.medications.map((m, i) => (
+                    <div key={i} className="flex items-center gap-3 p-3 bg-blue-50 rounded-xl">
+                      <Pill size={16} className="text-blue-600" />
+                      <span className="text-sm font-medium text-gray-800">{m}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-gray-400 text-sm">Nenhum medicamento registrado</p>
+              )}
+            </div>
+
+            {/* Medical Records */}
+            <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-5">
+              <div className="flex items-center justify-between mb-3">
+                <h3 className="font-bold text-gray-900 flex items-center gap-2">
+                  <FileText size={16} className="text-[#007e65]" />
+                  Prontuários
+                </h3>
+                <button onClick={onOpenHistory} className="text-sm text-[#007e65] hover:underline">Ver todos →</button>
+              </div>
+              {medicalRecords.length === 0 ? (
+                <p className="text-gray-400 text-sm">Nenhum prontuário disponível</p>
+              ) : (
+                <div className="space-y-2">
+                  {medicalRecords.slice(0, 3).map(r => (
+                    <div key={r.id} className="flex items-center gap-3 p-3 border border-gray-100 rounded-xl hover:bg-gray-50">
+                      <FileText size={16} className="text-gray-400" />
+                      <div className="flex-1">
+                        <p className="text-sm font-medium text-gray-900">Dr. {r.doctorName}</p>
+                        <p className="text-xs text-gray-500">{r.date}</p>
+                      </div>
+                      <button className="text-xs text-[#007e65] hover:underline">Ver</button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* MEDICATIONS */}
+        {activeTab === 'medications' && (
+          <div className="space-y-4">
+            <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-5">
+              <h3 className="font-bold text-gray-900 mb-4">Medicamentos Atuais</h3>
+              {appointments.filter(a => a.prescriptions?.length).length === 0 ? (
+                <div className="text-center py-8">
+                  <Pill size={40} className="mx-auto mb-3 text-gray-300" />
+                  <p className="text-gray-500">Nenhuma prescrição registrada</p>
+                </div>
+              ) : (
+                appointments.filter(a => a.prescriptions?.length).map(appt => (
+                  <div key={appt.id} className="mb-4 p-4 border border-gray-100 rounded-xl">
+                    <div className="flex items-center gap-2 mb-3">
+                      <Stethoscope size={15} className="text-[#007e65]" />
+                      <p className="font-medium text-sm text-gray-900">{appt.doctorName}</p>
+                      <span className="text-xs text-gray-400">— {formatDateBR(appt.date)}</span>
+                    </div>
+                    <div className="space-y-2">
+                      {appt.prescriptions!.map((p, i) => (
+                        <div key={i} className="flex items-center gap-3 py-2 border-b border-gray-50 last:border-0">
+                          <div className="w-8 h-8 bg-blue-50 rounded-lg flex items-center justify-center">
+                            <Pill size={15} className="text-blue-600" />
+                          </div>
+                          <p className="text-sm text-gray-700">{p}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* PROFILE */}
+        {activeTab === 'profile' && (
+          <div className="space-y-5">
+            <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-5">
+              <div className="flex items-center gap-4 mb-5">
+                <img
+                  src={user?.photoURL || `https://ui-avatars.com/api/?name=${encodeURIComponent(userProfile?.name || 'P')}&background=007e65&color=fff&size=80`}
+                  className="w-20 h-20 rounded-full border-2 border-gray-100"
+                  alt=""
+                />
+                <div>
+                  <h2 className="text-xl font-bold text-gray-900">{userProfile?.name}</h2>
+                  <p className="text-gray-500 text-sm">{userProfile?.email}</p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                {[
+                  { label: 'Telefone', key: 'phone', value: profileForm.phone, placeholder: '(11) 99999-9999' },
+                  { label: 'Data de Nascimento', key: 'birthDate', value: profileForm.birthDate, type: 'date' },
+                  { label: 'CPF', key: 'cpf', value: profileForm.cpf, placeholder: '000.000.000-00' },
+                  { label: 'Tipo Sanguíneo', key: 'bloodType', value: profileForm.bloodType, placeholder: 'A+' },
+                  { label: 'Altura (cm)', key: 'height', value: String(profileForm.height), placeholder: '170', type: 'number' },
+                  { label: 'Peso (kg)', key: 'weight', value: String(profileForm.weight), placeholder: '70', type: 'number' },
+                ].map(f => (
+                  <div key={f.key}>
+                    <label className="text-xs font-medium text-gray-500 uppercase tracking-wide block mb-1">{f.label}</label>
+                    <input
+                      type={f.type || 'text'}
+                      value={f.value}
+                      placeholder={f.placeholder}
+                      onChange={e => setProfileForm(p => ({ ...p, [f.key]: e.target.value }))}
+                      className="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#007e65]"
+                    />
+                  </div>
+                ))}
+                <div className="col-span-2">
+                  <label className="text-xs font-medium text-gray-500 uppercase tracking-wide block mb-1">Alergias</label>
+                  <input value={profileForm.allergies} onChange={e => setProfileForm(p => ({ ...p, allergies: e.target.value }))}
+                    placeholder="Dipirona, Penicilina (separe por vírgula)"
+                    className="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#007e65]" />
+                </div>
+                <div className="col-span-2">
+                  <label className="text-xs font-medium text-gray-500 uppercase tracking-wide block mb-1">Medicamentos em Uso</label>
+                  <input value={profileForm.medications} onChange={e => setProfileForm(p => ({ ...p, medications: e.target.value }))}
+                    placeholder="Losartana 50mg, Atenolol 25mg (separe por vírgula)"
+                    className="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#007e65]" />
+                </div>
+              </div>
+
+              <button onClick={handleSaveProfile} disabled={isSavingProfile}
+                className="mt-5 flex items-center gap-2 px-5 py-2.5 bg-[#007e65] text-white rounded-xl font-medium hover:bg-[#006354] disabled:opacity-50 transition-colors">
+                {isSavingProfile ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
+                Salvar Perfil
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
